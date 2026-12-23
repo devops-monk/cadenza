@@ -71,6 +71,15 @@
             <p class="muted small" id="tabHint">Write a prompt, and lyrics if you like. Get a song of your own.</p>
 
             <div class="field">
+              <label>What is this song for?</label>
+              <div class="seg wide engine-seg" id="useSeg" role="group" aria-label="What is this song for?">
+                <button data-use="personal" class="active">Just for me</button>
+                <button data-use="commercial">Commercial use</button>
+              </div>
+              <p class="hint" id="useHint"></p>
+            </div>
+
+            <div class="field">
               <div class="label-row"><label>Music model</label><span class="spacer"></span>
                 <span class="muted small">With <button class="link" data-url="https://acemusic.ai">ACE Music</button> and YuE2</span></div>
               <div class="seg wide engine-seg" id="engineSeg" role="group" aria-label="Music model">

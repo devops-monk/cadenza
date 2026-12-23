@@ -183,6 +183,31 @@ function updateCounters() {
 
 // ------------------------------------------------------------ music model
 
+const isCommercial = () => !!state.settings?.commercial;
+
+function renderUse() {
+  const commercial = isCommercial();
+  $$("#useSeg button").forEach((b) => b.classList.toggle("active", (b.dataset.use === "commercial") === commercial));
+  const yue = $('#engineSeg [data-engine="yue2"]');
+  yue.disabled = commercial;
+  yue.title = commercial ? "YuE2 is for personal use only" : "";
+  $("#useHint").innerHTML = commercial
+    ? `Only uses models that let you sell or monetise songs. ACE Music allows this while you earn under $500,000 a year. <button class="link" data-url="https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE">Read its terms</button>`
+    : "All models. Songs made with YuE2 can't be sold or monetised.";
+  if (commercial && state.songEngine === "yue2") setSongEngine("auto");
+  else refreshChoice();
+}
+$$("#useSeg button").forEach((b) =>
+  b.addEventListener("click", async () => {
+    try {
+      state.settings = await invoke("save_settings", { settings: { ...state.settings, commercial: b.dataset.use === "commercial" } });
+    } catch (e) {
+      toast(String(e), true);
+    }
+    renderUse();
+  }),
+);
+
 function setSongEngine(engine) {
   state.songEngine = engine;
   $$("#engineSeg button").forEach((b) => b.classList.toggle("active", b.dataset.engine === engine));
@@ -206,6 +231,7 @@ function setPlace(place) {
   $("#placeRemote").textContent = state.settings?.remote_name || "Other computer";
   $$("#placeSeg button").forEach((b) => b.classList.toggle("active", b.dataset.place === state.place));
   setSongEngine(state.songEngine);
+  renderUse();
 }
 $$("#placeSeg button").forEach((b) => b.addEventListener("click", () => setPlace(b.dataset.place)));
 
@@ -424,6 +450,7 @@ function readRequest() {
     source_start: Number($("#sourceStart").value),
     source_end: Number($("#sourceEnd").value),
     engine: state.songEngine,
+    commercial: isCommercial(),
     place: state.place,
   };
 }
@@ -727,7 +754,7 @@ function openDrawer(id) {
   state.drawerTrack = track;
   paintDrawerCover(track);
   $("#drawerTitle").value = track.title;
-  const meta = [kindLabel(track.kind), track.duration ? fmtTime(track.duration) : null, new Date(track.created_at).toLocaleString(), engineOf(track)].filter(Boolean);
+  const meta = [kindLabel(track.kind), track.duration ? fmtTime(track.duration) : null, new Date(track.created_at).toLocaleString(), engineOf(track), useOf(track)].filter(Boolean);
   $("#drawerMeta").textContent = meta.join(" · ");
   $("#drawer").hidden = false;
   renderDrawerTab();
@@ -738,6 +765,9 @@ function engineOf(track) {
   const name = track.engine === "ace" ? "ACE Music" : family ? "YuE2" : "";
   return name && size ? `${name} ${track.engine === "ace" ? size : size.toUpperCase()}` : name;
 }
+
+/** What the licence of the model lets people do with the song. */
+const useOf = (track) => (track.engine === "ace" ? "Commercial use allowed (under $500,000 a year)" : engineOf(track) ? "Personal use only" : "");
 
 function renderDrawerTab() {
   const t = state.drawerTrack;

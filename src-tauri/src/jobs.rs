@@ -99,6 +99,9 @@ pub struct SongRequest {
     /// "auto", "ace", "yue2", or "" for the one in Settings.
     #[serde(default)]
     pub engine: String,
+    /// For commercial use; without it, what Settings says.
+    #[serde(default)]
+    pub commercial: Option<bool>,
     /// "here", "remote", or "" for the one in Settings.
     #[serde(default)]
     pub place: String,
@@ -272,6 +275,7 @@ async fn run_remote(app: &AppHandle, id: &str, mut request: SongRequest, cancel:
     if request.engine.is_empty() {
         request.engine = settings.engine.clone();
     }
+    request.commercial = request.commercial.or(Some(settings.commercial));
     let job = cancellable(cancel, client.create(&request)).await?;
     let done = client.wait(&job.id, || cancel.load(Ordering::SeqCst), |theirs| {
         let waiting = theirs.state == "queued";
@@ -387,7 +391,8 @@ pub fn ready(app: &AppHandle) -> Ready {
 pub fn choose(app: &AppHandle, request: &SongRequest) -> std::result::Result<Choice, String> {
     let state = app.state::<AppState>();
     let parent = parent_of(app, request).map(|track| if track.engine == "ace" { Engine::Ace } else { Engine::Yue2 });
-    choose::choose(request, &state.settings().engine, ready(app), parent)
+    let settings = state.settings();
+    choose::choose(request, &settings.engine, ready(app), parent, request.commercial.unwrap_or(settings.commercial))
 }
 
 /// Loads ACE Music, after making room: the two engines never share memory.

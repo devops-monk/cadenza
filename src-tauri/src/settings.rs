@@ -20,6 +20,8 @@ pub enum LlmProvider {
 pub struct Settings {
     /// Where model weights live; empty = `<app data>/models`.
     pub models_dir: String,
+    /// Songs may be used to earn money, so only engines whose licence allows it.
+    pub commercial: bool,
     /// The engine songs use unless one is picked: "auto", "ace" or "yue2".
     pub engine: String,
     /// Catalog id of the ACE Music precision the engine loads.
@@ -61,6 +63,7 @@ impl Default for Settings {
         let ram = crate::system::ram_gb();
         Self {
             models_dir: String::new(),
+            commercial: false,
             engine: "auto".into(),
             ace_model: crate::ace::best(crate::system::ace_runtime()).unwrap_or("ace-4bit").into(),
             backbone: crate::catalog::recommended_backbone(ram, crate::system::gpu().vram_gb).into(),

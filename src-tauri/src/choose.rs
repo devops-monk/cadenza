@@ -20,6 +20,13 @@ impl Engine {
             Engine::Ace => "ACE Music",
         }
     }
+
+    /// Whether the licence of its weights lets people earn money with the
+    /// songs. YuE2 is CC BY-NC 4.0; ACE Music allows it up to a revenue of
+    /// USD 500,000 a year.
+    pub fn commercial(self) -> bool {
+        self == Engine::Ace
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78,8 +85,31 @@ fn indian(request: &SongRequest) -> bool {
     text.chars().any(|c| ('\u{0900}'..='\u{0DFF}').contains(&c)) || words(&text).any(|word| INDIAN.contains(&word.as_str()))
 }
 
-/// `parent` is the engine of the track a variation starts from.
-pub fn choose(request: &SongRequest, default: &str, ready: Ready, parent: Option<Engine>) -> Result<Choice, String> {
+/// `parent` is the engine of the track a variation starts from. A song for
+/// commercial use never comes from an engine whose licence forbids it.
+pub fn choose(request: &SongRequest, default: &str, ready: Ready, parent: Option<Engine>, commercial: bool) -> Result<Choice, String> {
+    if !commercial {
+        return best(request, default, ready, parent);
+    }
+    if request.cover_audio.is_some() {
+        return Err("Remakes use YuE2, which is for personal use only. Choose “Just for me” to make one.".into());
+    }
+    if parent.is_some_and(|engine| !engine.commercial()) {
+        return Err("This song was made with YuE2, so its variations are for personal use only. Choose “Just for me” first.".into());
+    }
+    let asked = if request.engine.trim().is_empty() { default } else { request.engine.trim() };
+    if asked == "yue2" && parent.is_none() {
+        return Err("YuE2 is for personal use only. Choose Auto or ACE Music for a song you want to earn money with.".into());
+    }
+    if !ready.ace {
+        return Err("Songs for commercial use need ACE Music. Open Models to download it.".into());
+    }
+    // Asking for ACE Music also applies its limits on length and lyrics.
+    let choice = best(&SongRequest { engine: "ace".into(), ..request.clone() }, "ace", ready, parent)?;
+    Ok(if asked == "ace" || parent.is_some() { choice } else { Choice { reason: "its licence allows commercial use".into(), ..choice } })
+}
+
+fn best(request: &SongRequest, default: &str, ready: Ready, parent: Option<Engine>) -> Result<Choice, String> {
     let pick = |engine, reason: &str| Ok(Choice { engine, reason: reason.into() });
     if let Some(engine) = parent {
         return pick(engine, "a variation stays with the engine that made the song");
@@ -128,7 +158,7 @@ mod tests {
     }
 
     fn auto(json: serde_json::Value) -> Engine {
-        choose(&request(json), "auto", BOTH, None).unwrap().engine
+        choose(&request(json), "auto", BOTH, None, false).unwrap().engine
     }
 
     #[test]
@@ -150,14 +180,31 @@ mod tests {
         use serde_json::json;
         let long = "word ".repeat(1000);
         assert_eq!(auto(json!({ "lyrics": long })), Engine::Yue2);
-        assert!(choose(&request(json!({ "lyrics": long, "engine": "ace" })), "auto", BOTH, None).is_err());
+        assert!(choose(&request(json!({ "lyrics": long, "engine": "ace" })), "auto", BOTH, None, false).is_err());
         assert_eq!(auto(json!({ "duration": 480, "language": "Hindi" })), Engine::Ace);
-        assert!(choose(&request(json!({ "duration": 480 })), "yue2", BOTH, None).is_err());
-        let only = |yue2, ace| choose(&request(json!({})), "auto", Ready { yue2, ace }, None).unwrap().engine;
+        assert!(choose(&request(json!({ "duration": 480 })), "yue2", BOTH, None, false).is_err());
+        let only = |yue2, ace| choose(&request(json!({})), "auto", Ready { yue2, ace }, None, false).unwrap().engine;
         assert_eq!((only(true, false), only(false, true)), (Engine::Yue2, Engine::Ace));
         assert_eq!(auto(json!({ "cover_audio": "/tmp/a.mp3" })), Engine::Yue2);
-        assert!(choose(&request(json!({ "cover_audio": "/tmp/a.mp3", "engine": "ace" })), "auto", BOTH, None).is_err());
-        assert_eq!(choose(&request(json!({ "engine": "yue2" })), "ace", BOTH, None).unwrap().engine, Engine::Yue2);
-        assert_eq!(choose(&request(json!({})), "yue2", BOTH, Some(Engine::Ace)).unwrap().engine, Engine::Ace);
+        assert!(choose(&request(json!({ "cover_audio": "/tmp/a.mp3", "engine": "ace" })), "auto", BOTH, None, false).is_err());
+        assert_eq!(choose(&request(json!({ "engine": "yue2" })), "ace", BOTH, None, false).unwrap().engine, Engine::Yue2);
+        assert_eq!(choose(&request(json!({})), "yue2", BOTH, Some(Engine::Ace), false).unwrap().engine, Engine::Ace);
+    }
+
+    #[test]
+    fn commercial_songs_never_use_yue2() {
+        use serde_json::json;
+        let sell = |json, ready, parent| choose(&request(json), "auto", ready, parent, true);
+        for song in [json!({}), json!({ "language": "Hindi" }), json!({ "lyrics": "बाबू सिंह" }), json!({ "engine": "ace" })] {
+            assert_eq!(sell(song, BOTH, None).unwrap().engine, Engine::Ace);
+        }
+        assert_eq!(sell(json!({}), BOTH, Some(Engine::Ace)).unwrap().engine, Engine::Ace);
+        assert!(sell(json!({ "engine": "yue2" }), BOTH, None).is_err());
+        assert!(sell(json!({}), BOTH, Some(Engine::Yue2)).is_err());
+        assert!(sell(json!({ "cover_audio": "/tmp/a.mp3" }), BOTH, None).is_err());
+        assert!(sell(json!({}), Ready { yue2: true, ace: false }, None).is_err());
+        // Too long for ACE Music: refused, not handed to YuE2.
+        assert!(sell(json!({ "lyrics": "word ".repeat(1000) }), BOTH, None).is_err());
+        assert!(choose(&request(json!({})), "yue2", BOTH, None, true).is_err());
     }
 }
