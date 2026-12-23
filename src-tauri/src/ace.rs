@@ -454,7 +454,12 @@ impl Follow {
                 _ => (self.stage, self.detail) = ("Planning the song", String::new()),
             },
             "stage_end" if event["stage"] == "music" => self.total = number("tokens") / TOKENS_PER_SECOND,
-            "abc_final" => self.abc = event["text"].as_str().unwrap_or_default().into(),
+            // Each one carries the whole score so far; the final one is not always sent.
+            "abc" | "abc_final" => {
+                if let Some(text) = event["text"].as_str().filter(|text| !text.trim().is_empty()) {
+                    self.abc = text.into();
+                }
+            }
             "dit" => {
                 self.stage = "Singing & playing";
                 let done = number("end") / TOKENS_PER_SECOND;
@@ -687,6 +692,10 @@ mod tests {
             follow.read(&event);
         }
         assert_eq!((follow.stage, follow.detail.as_str()), ("Composing", "176 BPM, D major"));
+        // The score grows message by message and may end without a final one.
+        follow.read(&json!({"event": "abc", "text": "X:1\nK:D", "seq": 50}));
+        follow.read(&json!({"event": "abc", "text": "X:1\nK:D\nD4|", "seq": 51}));
+        assert_eq!(follow.abc, "X:1\nK:D\nD4|");
         follow.read(&json!({"event": "lm_progress", "stage": "music", "tokens": 1500, "seq": 60}));
         assert_eq!(follow.detail, "1:00 of music written");
         follow.read(&json!({"event": "stage_end", "stage": "music", "tokens": 3400, "seq": 90}));
