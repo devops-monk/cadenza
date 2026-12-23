@@ -36,11 +36,18 @@ pub struct Track {
     pub seed: Option<i64>,
     #[serde(default)]
     pub parent_id: Option<String>,
+    /// "yue2" or "ace"; tracks from before the choice existed are YuE2's.
+    #[serde(default = "yue2")]
+    pub engine: String,
     #[serde(default)]
     pub backbone: String,
     /// The engine's replay request (score, seeds, semantic codes).
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub replay: Value,
+}
+
+fn yue2() -> String {
+    "yue2".into()
 }
 
 pub struct Library {

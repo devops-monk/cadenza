@@ -20,6 +20,10 @@ pub enum LlmProvider {
 pub struct Settings {
     /// Where model weights live; empty = `<app data>/models`.
     pub models_dir: String,
+    /// The engine songs use unless one is picked: "auto", "ace" or "yue2".
+    pub engine: String,
+    /// Catalog id of the ACE Music precision the engine loads.
+    pub ace_model: String,
     /// Catalog id of the YuE2 backbone the engine loads.
     pub backbone: String,
     pub llm_provider: LlmProvider,
@@ -42,6 +46,14 @@ pub struct Settings {
     pub engine_path: String,
     pub output_format: String,
     pub mp3_bitrate: u32,
+    /// Let other computers make songs on this one.
+    pub share: bool,
+    pub share_key: String,
+    /// The connection code of another computer, and the name it gave.
+    pub remote_code: String,
+    pub remote_name: String,
+    /// Make new songs there unless one is asked for here.
+    pub use_remote: bool,
 }
 
 impl Default for Settings {
@@ -49,21 +61,29 @@ impl Default for Settings {
         let ram = crate::system::ram_gb();
         Self {
             models_dir: String::new(),
-            backbone: crate::catalog::recommended_backbone(ram).into(),
+            engine: "auto".into(),
+            ace_model: crate::ace::best(crate::system::ace_runtime()).unwrap_or("ace-4bit").into(),
+            backbone: crate::catalog::recommended_backbone(ram, crate::system::gpu().vram_gb).into(),
             llm_provider: LlmProvider::Builtin,
-            llm_model: crate::catalog::recommended_llm(ram).into(),
+            llm_model: crate::system::recommended_llm().into(),
             ollama_url: "http://127.0.0.1:11434".into(),
             ollama_model: "gemma3:4b".into(),
             openai_url: "http://127.0.0.1:1234".into(),
             openai_model: String::new(),
             openai_key: String::new(),
-            unload_llm_before_music: ram < 32.0,
+            // On a graphics card the two would compete for its memory.
+            unload_llm_before_music: ram < 32.0 || (1.0..46.0).contains(&crate::system::gpu().vram_gb),
             keep_loaded: ram >= 32.0,
             max_seq: None,
             use_companion: true,
             engine_path: String::new(),
             output_format: "mp3".into(),
             mp3_bitrate: 256,
+            share: false,
+            share_key: String::new(),
+            remote_code: String::new(),
+            remote_name: String::new(),
+            use_remote: false,
         }
     }
 }
@@ -79,6 +99,12 @@ impl Settings {
         }
         let temp = path.with_extension("json.tmp");
         std::fs::write(&temp, serde_json::to_vec_pretty(self)?)?;
+        // It can hold an API key and a connection code: for this user only.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600))?;
+        }
         std::fs::rename(temp, path)?;
         Ok(())
     }
@@ -95,5 +121,10 @@ impl Settings {
     /// to any of them means a restart.
     pub fn engine_fingerprint(&self) -> String {
         format!("{}|{}|{:?}|{}|{}|{}", self.backbone, self.keep_loaded, self.max_seq, self.use_companion, self.engine_path, self.models_dir)
+    }
+
+    /// The same for the ACE Music process.
+    pub fn ace_fingerprint(&self) -> String {
+        format!("{}|{}", self.ace_model, self.models_dir)
     }
 }

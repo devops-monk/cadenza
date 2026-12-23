@@ -1,6 +1,6 @@
 [package]
 name = "cadenza"
-version = "0.1.0"
+version = "1.1.0"
 description = "Prompt to full song, generated on your own machine"
 edition = "2021"
 license = "MIT"
@@ -18,9 +18,10 @@ tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "io-util", "time", "process", "sync"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "io-util", "time", "process", "sync", "net"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "multipart"] }
 futures-util = "0.3"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 anyhow = "1"
 sha2 = "0.10"
 hex = "0.4"

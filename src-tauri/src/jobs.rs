@@ -13,13 +13,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::choose::{self, Choice, Engine, Ready};
 use crate::library::{self, Track};
 use crate::settings::{LlmProvider, Settings};
 use crate::songwriter::{self, Brief, Written};
 use crate::styles;
 use crate::AppState;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Job {
     pub id: String,
     pub kind: String,
@@ -32,9 +33,17 @@ pub struct Job {
     pub started_at: i64,
     pub error: Option<String>,
     pub track_ids: Vec<String>,
+    /// The engine's name once it is chosen.
+    pub engine: String,
+    /// The other computer that makes it, or "".
+    #[serde(default)]
+    pub place: String,
+    /// It came from another computer.
+    #[serde(default)]
+    pub remote: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SongRequest {
     pub description: String,
     #[serde(default)]
@@ -87,6 +96,22 @@ pub struct SongRequest {
     /// Variations: the track whose composition is re-rendered.
     #[serde(default)]
     pub parent_id: Option<String>,
+    /// "auto", "ace", "yue2", or "" for the one in Settings.
+    #[serde(default)]
+    pub engine: String,
+    /// "here", "remote", or "" for the one in Settings.
+    #[serde(default)]
+    pub place: String,
+    /// The track of a variation, when it lives on another computer.
+    #[serde(default)]
+    pub parent: Option<Box<Track>>,
+    /// The other computer's choice of file.
+    #[serde(default)]
+    pub output_format: Option<String>,
+    #[serde(default)]
+    pub mp3_bitrate: Option<u32>,
+    #[serde(default)]
+    pub remote: bool,
 }
 
 fn default_duration() -> f32 { 180.0 }
@@ -157,6 +182,9 @@ pub fn submit(app: AppHandle, request: SongRequest) -> Job {
         started_at: now_ms(),
         error: None,
         track_ids: Vec::new(),
+        engine: String::new(),
+        place: if goes_remote(&app.state::<AppState>().settings(), &request) { app.state::<AppState>().settings().remote_name } else { String::new() },
+        remote: request.remote,
     };
     let cancel = Arc::new(AtomicBool::new(false));
     {
@@ -168,13 +196,15 @@ pub fn submit(app: AppHandle, request: SongRequest) -> Job {
     let id = job.id.clone();
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
-        let _turn = state.pipeline.lock().await;
+        // The other computer has a queue of its own.
+        let away = goes_remote(&state.settings(), &request);
+        let _turn = if away { None } else { Some(state.pipeline.lock().await) };
         if cancel.load(Ordering::SeqCst) {
             update(&app, &id, |job| job.state = "cancelled".into());
             return;
         }
         update(&app, &id, |job| job.started_at = now_ms());
-        let result = run(&app, &id, request, &cancel).await;
+        let result = if away { run_remote(&app, &id, request, &cancel).await } else { run(&app, &id, request, &cancel).await };
         match result {
             Ok(track_ids) => update(&app, &id, |job| {
                 job.state = "done".into();
@@ -218,6 +248,72 @@ pub fn cancel(app: &AppHandle, id: &str) -> Option<Job> {
     job
 }
 
+/// Whether the other computer makes this song. Remakes stay with the recording.
+pub fn goes_remote(settings: &Settings, request: &SongRequest) -> bool {
+    !settings.remote_code.is_empty() && request.cover_audio.is_none() && !request.remote && match request.place.as_str() {
+        "here" => false,
+        "remote" => true,
+        _ => settings.use_remote,
+    }
+}
+
+/// Has the other computer make the song, then takes it into this library.
+async fn run_remote(app: &AppHandle, id: &str, mut request: SongRequest, cancel: &AtomicBool) -> Result<Vec<String>> {
+    let state = app.state::<AppState>();
+    let settings = state.settings();
+    let client = crate::remote::Client::new(&settings.remote_code)?;
+    stage(app, id, "Connecting", &settings.remote_name);
+    if let Some(parent) = &request.parent_id {
+        let parent = state.library.lock().unwrap().get(parent).cloned().context("the original track is gone")?;
+        request.parent = Some(Box::new(parent));
+    }
+    request.output_format = Some(settings.output_format.clone());
+    request.mp3_bitrate = Some(settings.mp3_bitrate);
+    if request.engine.is_empty() {
+        request.engine = settings.engine.clone();
+    }
+    let job = cancellable(cancel, client.create(&request)).await?;
+    let done = client.wait(&job.id, || cancel.load(Ordering::SeqCst), |theirs| {
+        let waiting = theirs.state == "queued";
+        update(app, id, |job| {
+            if job.state == "running" && !cancel.load(Ordering::SeqCst) {
+                job.title = theirs.title.clone();
+                job.engine = theirs.engine.clone();
+                job.stage = if waiting { "Waiting for its turn".into() } else { theirs.stage.clone() };
+                job.detail = if waiting { String::new() } else { theirs.detail.clone() };
+            }
+        });
+    });
+    let Some(done) = done.await? else { bail!("cancelled") };
+    let mut ids = Vec::new();
+    for index in 0..done.track_ids.len() {
+        stage(app, id, "Fetching the song", "");
+        let (track, audio) = client.track(&done.id, index).await?;
+        let track_id = uuid::Uuid::new_v4().to_string();
+        let format = if track.format.starts_with("wav") { "wav" } else { "mp3" };
+        let file = format!("{}-{}.{}", &track_id[..8], library::safe_name(&track.title), library::extension(format));
+        {
+            let mut library = state.library.lock().unwrap();
+            std::fs::write(library.dir.join(&file), &audio)?;
+            library.add(Track { id: track_id.clone(), file, format: format.into(), description: request.description.clone(), favorite: false, cover: false, parent_id: request.parent_id.clone(), created_at: chrono::Local::now().to_rfc3339(), ..track })?;
+        }
+        let _ = app.emit("library", ());
+        ids.push(track_id);
+    }
+    // Only now, with every song saved here, does the other computer let go.
+    client.finished(&done.id).await;
+    Ok(ids)
+}
+
+/// The track a variation starts from: here, or brought by another computer.
+fn parent_of(app: &AppHandle, request: &SongRequest) -> Option<Track> {
+    if let Some(track) = &request.parent {
+        return Some((**track).clone());
+    }
+    let id = request.parent_id.as_ref()?;
+    app.state::<AppState>().library.lock().unwrap().get(id).cloned()
+}
+
 fn check(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::SeqCst) {
         bail!("cancelled");
@@ -254,7 +350,7 @@ pub async fn resolve_llm(app: &AppHandle, settings: &Settings) -> Option<Setting
             Some(Settings { llm_provider: LlmProvider::Ollama, ollama_model: model, ..settings.clone() })
         }
         LlmProvider::Ollama => (!settings.ollama_model.trim().is_empty()).then(|| settings.clone()),
-        LlmProvider::OpenAi => (!settings.openai_url.trim().is_empty()).then(|| settings.clone()),
+        LlmProvider::OpenAi => (!settings.openai_url.trim().is_empty() && !settings.openai_model.trim().is_empty()).then(|| settings.clone()),
     }
 }
 
@@ -271,22 +367,50 @@ pub async fn ensure_llm(app: &AppHandle, settings: &Settings) -> Result<()> {
     let model = crate::llm::builtin_model_path(settings, &state.models_dir())?;
     let wait = state.llm.lock().unwrap().spawn(&state.runtime_dir(), &model)?;
     if wait {
-        crate::llm::wait_ready(Duration::from_secs(300)).await?;
+        crate::llm::wait_ready(Duration::from_secs(900), || app.state::<AppState>().llm.lock().unwrap().running()).await?;
     }
     Ok(())
 }
 
-pub async fn ensure_engine(app: &AppHandle) -> Result<()> {
+/// Which engines have their program and their models.
+pub fn ready(app: &AppHandle) -> Ready {
     let state = app.state::<AppState>();
     let settings = state.settings();
-    let executable = crate::engine::locate_executable(&settings, state.resource_dir.clone())
-        .context("the yue-server engine is not built yet: run scripts/build-engine.sh, or set its path in Settings")?;
-    let wait = state.engine.lock().unwrap().spawn(app, &settings, &state.models_dir(), &executable)?;
+    let models = state.models_dir();
+    Ready {
+        yue2: crate::engine::locate_executable(&settings, state.resource_dir.clone()).is_some() && crate::engine::model_files(&settings, &models).is_ok(),
+        ace: crate::ace::supported() && crate::ace::installed(&settings.ace_model, &models, &state.runtime_dir(), crate::system::ace_runtime()),
+    }
+}
+
+/// The engine for a request, or why the asked one cannot make it.
+pub fn choose(app: &AppHandle, request: &SongRequest) -> std::result::Result<Choice, String> {
+    let state = app.state::<AppState>();
+    let parent = parent_of(app, request).map(|track| if track.engine == "ace" { Engine::Ace } else { Engine::Yue2 });
+    choose::choose(request, &state.settings().engine, ready(app), parent)
+}
+
+/// Loads ACE Music, after making room: the two engines never share memory.
+pub async fn ensure_ace(app: &AppHandle) -> Result<()> {
+    let state = app.state::<AppState>();
+    let settings = state.settings();
+    state.engine.lock().unwrap().stop();
+    let command = crate::ace::serve(&settings.ace_model, crate::system::ace_runtime(), &state.models_dir(), &state.runtime_dir(), &state.cache_dir)?;
+    let wait = state.ace.lock().unwrap().launch(app, command, settings.ace_fingerprint())?;
     let _ = app.emit("engine", ());
     if wait {
-        let result = state.client.wait_healthy(Duration::from_secs(600), || app.state::<AppState>().engine.lock().unwrap().running()).await;
-        let mut engine = state.engine.lock().unwrap();
-        match &result {
+        let result = state.ace_client.wait_ready(Duration::from_secs(900), || app.state::<AppState>().ace.lock().unwrap().running()).await;
+        settle(app, &state.ace, &result);
+        result?;
+    }
+    Ok(())
+}
+
+/// Records how a start went; a failed one is stopped and its log kept.
+fn settle(app: &AppHandle, engine: &std::sync::Mutex<crate::engine::Engine>, result: &Result<()>) {
+    {
+        let mut engine = engine.lock().unwrap();
+        match result {
             Ok(()) => engine.mark_ready(),
             Err(error) => {
                 let tail = engine.log_tail(6).join("\n");
@@ -294,8 +418,21 @@ pub async fn ensure_engine(app: &AppHandle) -> Result<()> {
                 engine.stop();
             }
         }
-        drop(engine);
-        let _ = app.emit("engine", ());
+    }
+    let _ = app.emit("engine", ());
+}
+
+pub async fn ensure_engine(app: &AppHandle) -> Result<()> {
+    let state = app.state::<AppState>();
+    state.ace.lock().unwrap().stop();
+    let settings = state.settings();
+    let executable = crate::engine::locate_executable(&settings, state.resource_dir.clone())
+        .context("the yue-server engine is not built yet: run scripts/build-engine.sh, or set its path in Settings")?;
+    let wait = state.engine.lock().unwrap().spawn(app, &settings, &state.models_dir(), &executable)?;
+    let _ = app.emit("engine", ());
+    if wait {
+        let result = state.client.wait_healthy(Duration::from_secs(600), || app.state::<AppState>().engine.lock().unwrap().running()).await;
+        settle(app, &state.engine, &result);
         result?;
     }
     Ok(())
@@ -303,11 +440,31 @@ pub async fn ensure_engine(app: &AppHandle) -> Result<()> {
 
 async fn run(app: &AppHandle, id: &str, request: SongRequest, cancel: &AtomicBool) -> Result<Vec<String>> {
     let state = app.state::<AppState>();
-    let settings = state.settings();
+    let mut settings = state.settings();
+    if let Some(format) = request.output_format.as_ref().filter(|format| ["mp3", "wav16", "wav24"].contains(&format.as_str())) {
+        settings.output_format = format.clone();
+    }
+    if let Some(bitrate) = request.mp3_bitrate {
+        settings.mp3_bitrate = bitrate.clamp(64, 320);
+    }
 
     // A variation re-renders a stored composition with fresh noise.
-    if let Some(parent_id) = &request.parent_id {
-        let parent = state.library.lock().unwrap().get(parent_id).cloned().context("the original track is gone")?;
+    if request.parent_id.is_some() {
+        let parent = parent_of(app, &request).context("the original track is gone")?;
+        if parent.engine == "ace" {
+            let written = Written { title: parent.title.clone(), style: parent.style.clone(), lyrics: parent.lyrics.clone() };
+            let mut body = parent.replay.clone();
+            if !body.is_object() {
+                bail!("this track has no stored composition to re-render");
+            }
+            // The same score sung and played again; without one, a new take.
+            if !parent.abc.is_empty() {
+                body["score"] = json!(parent.abc);
+            }
+            body["seed"] = json!(request.seed.unwrap_or_else(random_seed));
+            let request = SongRequest { instrumental: parent.instrumental, ..request.clone() };
+            return sing_ace(app, id, &settings, body, &written, &request, "variation", Some(parent.id.clone()), cancel).await;
+        }
         if parent.replay.is_null() {
             bail!("this track has no stored composition to re-render");
         }
@@ -371,7 +528,22 @@ async fn run(app: &AppHandle, id: &str, request: SongRequest, cancel: &AtomicBoo
         state.llm.lock().unwrap().stop();
     }
 
-    // 2. Engine.
+    // 2. Engine. The lyrics are known now, so their language and length count.
+    let choice = choose(app, &SongRequest { lyrics: if request.instrumental { String::new() } else { written.lyrics.clone() }, style: written.style.clone(), ..request.clone() }).map_err(anyhow::Error::msg)?;
+    update(app, id, |job| job.engine = choice.engine.name().into());
+    if choice.engine == Engine::Ace {
+        let mut body = json!({
+            "caption": written.style,
+            "lyrics": if request.instrumental { "" } else { written.lyrics.as_str() },
+            "duration": request.duration.clamp(10.0, crate::ace::MAX_SECONDS),
+            "abc": request.cot != "off",
+            "seed": request.seed.unwrap_or_else(random_seed),
+        });
+        if let Some(temperature) = request.temperature {
+            body["sampling"] = json!({ "music": { "temperature": temperature.clamp(0.1, 2.0) } });
+        }
+        return sing_ace(app, id, &settings, body, &written, &request, "song", None, cancel).await;
+    }
     stage(app, id, "Starting the music engine", "Loading YuE2 into memory");
     cancellable(cancel, ensure_engine(app)).await?;
 
@@ -454,6 +626,62 @@ async fn run(app: &AppHandle, id: &str, request: SongRequest, cancel: &AtomicBoo
     sing(app, id, &settings, body, &written, &request, kind, None, cancel).await
 }
 
+/// Makes the song with ACE Music, once per variation with the next seed.
+#[allow(clippy::too_many_arguments)]
+async fn sing_ace(app: &AppHandle, id: &str, settings: &Settings, mut body: Value, written: &Written, request: &SongRequest, kind: &str, parent_id: Option<String>, cancel: &AtomicBool) -> Result<Vec<String>> {
+    let state = app.state::<AppState>();
+    update(app, id, |job| job.engine = Engine::Ace.name().into());
+    stage(app, id, "Starting ACE Music", "Loading its models, a minute or two");
+    cancellable(cancel, ensure_ace(app)).await?;
+    let wav = settings.output_format.starts_with("wav");
+    let count = request.variations.clamp(1, 4);
+    let first_seed = body["seed"].as_i64().unwrap_or_else(random_seed);
+    let mut ids = Vec::new();
+    for index in 0..count {
+        let which = if count > 1 { format!("Song {} of {count}: ", index + 1) } else { String::new() };
+        let seed = first_seed + index as i64;
+        body["seed"] = json!(seed);
+        stage(app, id, "Planning the song", which.trim_end_matches(": "));
+        let song = state.ace_client.sing(&body, wav, || cancel.load(Ordering::SeqCst), |follow| {
+            if !cancel.load(Ordering::SeqCst) && !follow.stage.is_empty() {
+                stage(app, id, follow.stage, &format!("{which}{}", follow.detail));
+            }
+        });
+        let Some(song) = song.await? else { bail!("cancelled") };
+        let track_id = uuid::Uuid::new_v4().to_string();
+        let title = if count > 1 { format!("{} ({})", written.title, index + 1) } else { written.title.clone() };
+        let file = format!("{}-{}.{}", &track_id[..8], library::safe_name(&title), library::extension(song.format));
+        let mut library = state.library.lock().unwrap();
+        std::fs::write(library.dir.join(&file), &song.audio)?;
+        library.add(Track {
+            id: track_id.clone(),
+            title,
+            kind: kind.into(),
+            description: request.description.clone(),
+            style: written.style.clone(),
+            lyrics: written.lyrics.clone(),
+            abc: song.abc,
+            instrumental: request.instrumental,
+            created_at: chrono::Local::now().to_rfc3339(),
+            file,
+            format: song.format.into(),
+            duration: song.seconds,
+            favorite: false,
+            cover: false,
+            lm_seed: None,
+            seed: Some(seed),
+            parent_id: parent_id.clone(),
+            engine: "ace".into(),
+            backbone: settings.ace_model.clone(),
+            replay: body.clone(),
+        })?;
+        drop(library);
+        let _ = app.emit("library", ());
+        ids.push(track_id);
+    }
+    Ok(ids)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn sing(app: &AppHandle, id: &str, settings: &Settings, body: Value, written: &Written, request: &SongRequest, kind: &str, parent_id: Option<String>, cancel: &AtomicBool) -> Result<Vec<String>> {
     let state = app.state::<AppState>();
@@ -497,6 +725,7 @@ async fn sing(app: &AppHandle, id: &str, settings: &Settings, body: Value, writt
             lm_seed: replay.get("lm_seed").and_then(Value::as_i64),
             seed: replay.get("seed").and_then(Value::as_i64),
             parent_id: parent_id.clone(),
+            engine: "yue2".into(),
             backbone: settings.backbone.clone(),
             replay,
         })?;

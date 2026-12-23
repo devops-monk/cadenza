@@ -110,6 +110,10 @@ scripts/make-icon.py    renders assets/icon.png
 ## Licences and credits
 
 - Cadenza is MIT licensed.
+- **[ACE Music](https://acemusic.ai)**: ACE Music v1 Flash is licensed under the
+  [ACE Music v1 Flash Community License Agreement](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE),
+  Copyright © 2026 TimeDomain, Inc. All Rights Reserved. Its program is Apache-2.0. Offering an app or service built mainly
+  for music generation to others needs a separate licence from TimeDomain.
 - **YuE2 weights are CC BY-NC 4.0.** Music made with them is for **non-commercial use only**.
 - Engine: [yue2.cpp](https://github.com/ServeurpersoCom/yue2.cpp) by ServeurpersoCom, from the fork pinned by
   [YuE2 Studio](https://github.com/timoncool/YuE2-Studio). Weights: [M-A-P YuE2](https://map-yue2.github.io/), GGUF by Serveurperso.

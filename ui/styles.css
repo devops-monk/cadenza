@@ -389,3 +389,23 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 
 /* ------------------------------------------------------------- covers */
 .art img, .drawer-art img, .disc img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+/* music models */
+.link[data-url], .hint .link { display: inline; padding: 0; font-size: inherit; text-decoration: underline; }
+.engine-seg { margin-bottom: 6px; }
+#engineHint:empty { display: none; }
+.machine { padding: 18px 20px; margin-bottom: 26px; }
+.machine-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.machine h3 { margin: 0 0 2px; }
+.machine p { margin: 0; }
+.machine table { width: 100%; border-collapse: collapse; margin: 12px 0 10px; font-size: 13px; }
+.machine th, .machine td { text-align: left; padding: 8px 10px 8px 0; border-top: 1px solid var(--line); font-weight: 500; vertical-align: top; }
+.machine thead th { border: 0; padding-top: 0; font-size: 11.5px; color: var(--muted); }
+.badge.max { color: var(--accent-2); border-color: color-mix(in srgb, var(--accent-2) 40%, transparent); }
+.model-meta .model-warn { color: var(--bad); }
+.model.blocked { opacity: .55; }
+.add-model { padding: 16px 18px; margin-top: 14px; }
+.add-model p { margin: 4px 0 10px; }
+.add-model p:last-child { margin: 10px 0 0; }
+.add-model .row input { flex: 1; min-width: 0; }
+#ownServer { display: inline; padding: 0; font-size: inherit; text-decoration: underline; }

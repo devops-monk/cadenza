@@ -13,7 +13,11 @@ const dialog = {
 };
 const reveal = (path) => (T.opener ? T.opener.revealItemInDir(path) : invoke("plugin:opener|reveal_item_in_dir", { paths: [path] }));
 
+const openUrl = (url) => (T.opener ? T.opener.openUrl(url) : invoke("plugin:opener|open_url", { url }));
+
 const state = {
+  place: "",
+  songEngine: "auto",
   coverArt: new Map(), // track id -> object URL of its embedded image
   view: "create",
   tab: "song",
@@ -113,6 +117,11 @@ function show(view) {
 $$(".nav button").forEach((b) => b.addEventListener("click", () => show(b.dataset.view)));
 $$("[data-goto]").forEach((b) => b.addEventListener("click", () => show(b.dataset.goto)));
 
+document.addEventListener("click", (e) => {
+  const link = e.target.closest("[data-url]");
+  if (link) openUrl(link.dataset.url).catch((error) => toast(String(error), true));
+});
+
 // ------------------------------------------------------------------- theme
 
 function applyTheme(choice) {
@@ -172,10 +181,67 @@ function updateCounters() {
 }
 ["input", "change"].forEach((ev) => Object.values(form).forEach((el) => el.addEventListener(ev, updateCounters)));
 
+// ------------------------------------------------------------ music model
+
+function setSongEngine(engine) {
+  state.songEngine = engine;
+  $$("#engineSeg button").forEach((b) => b.classList.toggle("active", b.dataset.engine === engine));
+  $$(".yue-only").forEach((el) => (el.hidden = engine === "ace"));
+  const melody = $('#cot option[value="melody"]');
+  melody.hidden = melody.disabled = engine === "ace";
+  if (engine === "ace" && form.cot.value === "melody") form.cot.value = "full";
+  // YuE2 stops at 6 minutes, ACE Music at 10.
+  form.duration.max = engine === "yue2" || !(aceInstalled() || goesRemote()) ? 360 : 600;
+  updateCounters();
+  refreshChoice();
+}
+$$("#engineSeg button").forEach((b) => b.addEventListener("click", () => setSongEngine(b.dataset.engine)));
+
+const goesRemote = () => !!state.settings?.remote_code && state.tab !== "cover" && state.place === "remote";
+
+function setPlace(place) {
+  const paired = !!state.settings?.remote_code;
+  state.place = paired ? place : "";
+  $("#placeSeg").hidden = !paired || state.tab === "cover";
+  $("#placeRemote").textContent = state.settings?.remote_name || "Other computer";
+  $$("#placeSeg button").forEach((b) => b.classList.toggle("active", b.dataset.place === state.place));
+  setSongEngine(state.songEngine);
+}
+$$("#placeSeg button").forEach((b) => b.addEventListener("click", () => setPlace(b.dataset.place)));
+
+const aceInstalled = () => !!state.engine?.ace && state.engine.ace.state !== "no_models";
+
+// Says which model the song would use, and why, as the form changes.
+let choiceTimer = null;
+let choiceTurn = 0;
+function refreshChoice() {
+  clearTimeout(choiceTimer);
+  const turn = ++choiceTurn;
+  choiceTimer = setTimeout(async () => {
+    const hint = $("#engineHint");
+    if (state.songEngine === "ace" && state.engine && !aceInstalled() && !goesRemote()) {
+      hint.innerHTML = state.engine.ace.supported ? `Not downloaded yet. <button class="link" data-goto-models>Get it in Models →</button>` : "ACE Music does not run on this kind of computer.";
+      return;
+    }
+    try {
+      const choice = await invoke("engine_choice", { request: readRequest() });
+      // The other computer can answer late, after the form has moved on.
+      if (turn !== choiceTurn) return;
+      const name = choice.engine === "ace" ? "ACE Music" : "YuE2";
+      hint.textContent = state.songEngine === "auto" ? `Will use ${name}: ${choice.reason}.` : "";
+    } catch (error) {
+      if (turn === choiceTurn) hint.textContent = String(error);
+    }
+  }, goesRemote() ? 600 : 250);
+}
+$("#engineHint").addEventListener("click", (e) => e.target.closest("[data-goto-models]") && show("models"));
+["input", "change"].forEach((ev) => $(".create-form").addEventListener(ev, refreshChoice));
+
 $("#shuffleIdea").addEventListener("click", () => {
   const options = IDEAS.filter((idea) => idea !== form.description.value);
   form.description.value = options[Math.floor(Math.random() * options.length)];
   updateCounters();
+  refreshChoice();
 });
 
 $$(".tabs .tab[data-tab]").forEach((tab) =>
@@ -189,6 +255,7 @@ $$(".tabs .tab[data-tab]").forEach((tab) =>
       : "Write a prompt, and lyrics if you like. Get a song of your own.";
     $("#descLabel").textContent = cover ? "Style of the new version" : "Description";
     if (cover) renderRemakeNeed();
+    setPlace(state.place);
     form.description.placeholder = cover ? "jazz funk with a female singer and a horn section" : IDEAS[0];
   })
 );
@@ -295,7 +362,7 @@ function renderRemakeNeed() {
   const entry = (id) => c.entries.find((e) => e.id === id) || {};
   if (pairs.some((pair) => pair.every((id) => entry(id).installed))) return (box.hidden = true);
   const missing = pairs[0].map(entry).filter((e) => !e.installed);
-  const busy = missing.every((e) => e.downloading || (progress[e.id] && ["running", "verifying"].includes(progress[e.id].state)));
+  const busy = missing.every((e) => e.downloading || (progress[e.id] && BUSY.includes(progress[e.id].state)));
   const bytes = missing.reduce((n, e) => n + Math.max(0, (e.bytes || 0) - (e.partial || 0)), 0);
   box.hidden = false;
   $("#remakeNeedText").textContent = busy
@@ -356,6 +423,8 @@ function readRequest() {
     remake: state.remake,
     source_start: Number($("#sourceStart").value),
     source_end: Number($("#sourceEnd").value),
+    engine: state.songEngine,
+    place: state.place,
   };
 }
 
@@ -446,7 +515,7 @@ function upsertJob(job) {
 function jobRow(job) {
   const active = job.state === "running" || job.state === "queued";
   const elapsed = active && job.state === "running" ? ` · ${fmtTime((Date.now() - job.started_at) / 1000)}` : "";
-  const sub = job.state === "error" ? "Failed" : job.state === "cancelled" ? "Cancelled" : `${job.stage}${job.detail ? " — " + job.detail : ""}${elapsed}`;
+  const sub = job.state === "error" ? "Failed" : job.state === "cancelled" ? "Cancelled" : `${job.place ? job.place + " · " : job.remote ? "For another computer · " : ""}${job.engine ? job.engine + " · " : ""}${job.stage}${job.detail ? " — " + job.detail : ""}${elapsed}`;
   return `<div class="track job ${job.state}" data-job="${job.id}">
     <div class="job-art"><div class="bars"><i></i><i></i><i></i><i></i><i></i></div></div>
     <div class="track-text"><strong>${esc(job.title)}</strong><span>${esc(sub)}</span>
@@ -658,10 +727,16 @@ function openDrawer(id) {
   state.drawerTrack = track;
   paintDrawerCover(track);
   $("#drawerTitle").value = track.title;
-  const meta = [kindLabel(track.kind), track.duration ? fmtTime(track.duration) : null, new Date(track.created_at).toLocaleString(), track.backbone?.replace("yue-", "YuE2 ").toUpperCase()].filter(Boolean);
+  const meta = [kindLabel(track.kind), track.duration ? fmtTime(track.duration) : null, new Date(track.created_at).toLocaleString(), engineOf(track)].filter(Boolean);
   $("#drawerMeta").textContent = meta.join(" · ");
   $("#drawer").hidden = false;
   renderDrawerTab();
+}
+
+function engineOf(track) {
+  const [family, size] = (track.backbone || "").split("-");
+  const name = track.engine === "ace" ? "ACE Music" : family ? "YuE2" : "";
+  return name && size ? `${name} ${track.engine === "ace" ? size : size.toUpperCase()}` : name;
 }
 
 function renderDrawerTab() {
@@ -926,10 +1001,14 @@ function renderChecklist() {
   const llmReady = !!llm.ready;
   const llmText = llm.ready ? `Language model: ${llm.provider === "builtin" ? "built-in" : llm.provider === "ollama" ? "Ollama" : "OpenAI-compatible"}${llm.model ? ` (${llm.model})` : ""}` : "Language model ready (writes lyrics)";
   const items = [
-    { done: !!e.executable, text: "Music engine (yue-server) is built", hint: e.executable ? "" : "Run scripts/build-engine.sh", goto: "settings" },
-    { done: installed(s.backbone) && installed("yue-vae") && (!s.use_companion || installed("yue-companion")), text: "YuE2 music model, VAE and companion downloaded", goto: "models" },
+    s.remote_code && s.use_remote
+      ? { done: true, text: `Music made on ${s.remote_name}` }
+      : aceInstalled()
+      ? { done: true, text: "Music model: ACE Music" }
+      : { done: !!e.executable && installed(s.backbone) && installed("yue-vae") && (!s.use_companion || installed("yue-companion")), text: "A music model downloaded (ACE Music or YuE2)", hint: e.executable ? "" : "The YuE2 engine is not built: run scripts/build-engine.sh, or use ACE Music", goto: "models" },
     { done: llmReady, text: llmText, goto: "models" },
   ];
+  if (s.remote_code && s.use_remote && !llmReady) items.pop();
   const allDone = items.every((i) => i.done);
   $("#setupCard").hidden = allDone;
   $("#checklist").innerHTML = items
@@ -939,6 +1018,8 @@ function renderChecklist() {
 }
 
 // ------------------------------------------------------------------ engine
+
+const canSing = () => !!(state.settings?.remote_code && state.settings.use_remote) || !!state.engine && (["running", "starting", "stopped"].includes(state.engine.state) || aceInstalled());
 
 const ENGINE_LABELS = {
   running: "Engine ready",
@@ -951,53 +1032,66 @@ const ENGINE_LABELS = {
 async function refreshEngine() {
   state.engine = await invoke("engine_status");
   const pill = $("#enginePill");
-  pill.dataset.state = state.engine.state;
-  $(".label", pill).textContent = ENGINE_LABELS[state.engine.state] || state.engine.state;
+  const { state: yue, ace } = state.engine;
+  // The one that is busy speaks for both; else any that could start.
+  const order = ["running", "starting", "stopped"];
+  const best = order.find((s) => s === yue || s === ace.state) || yue;
+  const who = best === "stopped" || !order.includes(best) ? "" : ace.state === best ? "ACE Music" : "YuE2";
+  pill.dataset.state = best;
+  $(".label", pill).textContent = (ENGINE_LABELS[best] || best).replace("Engine", who || "Engine");
   const notice = $("#engineNotice");
-  if (state.engine.state === "no_engine") {
+  if (state.engine.state === "no_engine" && ace.state === "no_models") {
     notice.hidden = false;
     notice.textContent = "The yue-server engine is not built yet. In the project folder run:\n  ./scripts/build-engine.sh\nor point Settings → yue-server path at an existing build.";
-  } else if (state.engine.message) {
+  } else if (state.engine.message || ace.message) {
     notice.hidden = false;
-    notice.textContent = "The engine stopped:\n" + state.engine.message;
+    notice.textContent = [["YuE2", state.engine.message], ["ACE Music", ace.message]].filter(([, m]) => m).map(([n, m]) => `${n} stopped:\n${m}`).join("\n\n");
   } else notice.hidden = true;
   renderChecklist();
+  setSongEngine(state.songEngine);
 }
-$("#enginePill").addEventListener("click", () => show(state.engine && state.engine.state === "no_models" ? "models" : "settings"));
+$("#enginePill").addEventListener("click", () => show(canSing() ? "settings" : "models"));
 
 // ------------------------------------------------------------------ models
 
 const progress = {};
+const BUSY = ["running", "verifying", "preparing"];
 
 async function refreshCatalog() {
   [state.catalog, state.llm] = await Promise.all([invoke("catalog"), invoke("llm_status").catch(() => null)]);
-  for (const p of state.catalog.progress) if (p.state === "running" || p.state === "verifying") progress[p.id] = p;
+  for (const p of state.catalog.progress) if (BUSY.includes(p.state)) progress[p.id] = p;
   renderModels();
   renderChecklist();
 }
 
-function modelRow(entry, { selectable, selected, recommended }) {
+function modelRow(entry, { selectable, selected, recommended, largest }) {
   const p = progress[entry.id];
   let side;
-  if (entry.downloading || (p && (p.state === "running" || p.state === "verifying"))) {
+  if (entry.downloading || (p && BUSY.includes(p.state))) {
     const pct = p && p.total ? Math.round((p.downloaded / p.total) * 100) : 0;
-    const text = p && p.state === "verifying" ? "Verifying…" : p ? `${pct}% · ${fmtBytes(p.downloaded)} · ${(p.bytes_per_sec / 1024 ** 2).toFixed(1)} MB/s` : "Starting…";
+    const text = p && p.state === "verifying" ? "Verifying…" : p && p.state === "preparing" ? "Setting up, up to 20 minutes…" : p ? `${pct}% · ${fmtBytes(p.downloaded)} · ${(p.bytes_per_sec / 1024 ** 2).toFixed(1)} MB/s` : "Starting…";
     side = `<div class="bar"><div class="track-bar"><div class="fill-bar" style="width:${pct}%"></div></div><div class="bar-text">${text}</div></div>
       <button class="btn ghost small" data-dl-cancel="${entry.id}">Cancel</button>`;
   } else if (entry.installed) {
     side = `<span class="badge ok">Downloaded</span><button class="icon-btn" data-dl-delete="${entry.id}" title="Delete"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>`;
+  } else if (entry.local) {
+    side = `<span class="small" style="color:var(--bad)">File not found</span><button class="icon-btn" data-dl-delete="${entry.id}" title="Remove from the list"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
   } else {
-    const resume = entry.partial > 0 ? "Resume" : "Download";
-    side = `${p && p.state === "error" ? `<span class="small" style="color:var(--bad)" title="${esc(p.error)}">Failed</span>` : ""}<button class="btn primary small" data-dl-start="${entry.id}">${resume}</button>`;
+    // ACE sizes share files: what is here already is not a broken download.
+    const more = entry.kind === "ace" && entry.partial > 0;
+    const resume = more ? `Get (${fmtBytes(Math.max(entry.bytes - entry.partial, 1))} more)` : entry.partial > 0 ? "Resume" : "Download";
+    side = `${p && p.state === "error" ? `<span class="small" style="color:var(--bad)" title="${esc(p.error)}">Failed</span>` : ""}<button class="btn primary small" data-dl-start="${entry.id}" ${entry.blocked ? "disabled" : ""}>${resume}</button>${entry.custom ? `<button class="icon-btn" data-dl-delete="${entry.id}" title="Remove from the list"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>` : ""}`;
   }
-  const radio = selectable ? `<button class="radio ${selected ? "on" : ""}" data-select="${entry.id}" title="Use this one"></button>` : `<span class="radio fixed"></span>`;
+  const radio = selectable ? `<button class="radio ${selected ? "on" : ""}" data-select="${entry.id}" title="Use this one" ${entry.blocked ? "disabled" : ""}></button>` : `<span class="radio fixed"></span>`;
   const meta = [
     entry.bytes ? `<span>${fmtBytes(entry.bytes)}</span>` : "",
     entry.ram_gb ? `<span>· ${entry.ram_gb} GB+ memory</span>` : "",
-    recommended ? `<span class="badge rec">Recommended for this Mac</span>` : "",
+    recommended ? `<span class="badge rec">Best for this computer</span>` : "",
+    largest ? `<span class="badge max">Largest it can run</span>` : "",
+    entry.problem ? `<span class="model-warn">${esc(entry.problem)}</span>` : "",
     selected ? `<span class="badge">In use</span>` : "",
   ].join("");
-  return `<div class="model ${selected ? "selected" : ""}">${radio}
+  return `<div class="model ${selected ? "selected" : ""} ${entry.blocked ? "blocked" : ""}">${radio}
     <div><div class="model-name">${esc(entry.label)}</div><div class="model-note">${esc(entry.note)}</div><div class="model-meta">${meta}</div></div>
     <div class="model-side">${side}</div></div>`;
 }
@@ -1008,13 +1102,15 @@ function renderModels() {
   if (!c || !s) return;
   const sys = state.system || {};
   const by = (kinds) => c.entries.filter((e) => kinds.includes(e.kind));
+  renderMachine();
+  $("#modelsAce").innerHTML = by(["ace"]).map((e) => modelRow(e, { selectable: true, selected: e.id === s.ace_model, recommended: e.id === sys.recommended_ace, largest: e.id === sys.largest_ace })).join("");
   $("#modelsMusic").innerHTML = [
-    ...by(["backbone"]).map((e) => modelRow(e, { selectable: true, selected: e.id === s.backbone, recommended: e.id === sys.recommended_backbone })),
+    ...by(["backbone"]).map((e) => modelRow(e, { selectable: true, selected: e.id === s.backbone, recommended: e.id === sys.recommended_backbone, largest: e.id === sys.largest_backbone })),
     ...by(["vae", "companion"]).map((e) => modelRow(e, { selectable: false })),
   ].join("");
   $("#modelsLlm").innerHTML = [
     ...by(["llm_runtime"]).map((e) => modelRow(e, { selectable: false })),
-    ...by(["llm"]).map((e) => modelRow(e, { selectable: true, selected: s.llm_provider === "builtin" && e.id === s.llm_model, recommended: e.id === sys.recommended_llm })),
+    ...by(["llm"]).map((e) => modelRow(e, { selectable: true, selected: s.llm_provider === "builtin" && e.id === s.llm_model, recommended: e.id === sys.recommended_llm, largest: e.id === sys.largest_llm })),
   ].join("");
   $("#modelsCovers").innerHTML = by(["transcriber", "tokenizer", "transcriber_base"]).map((e) => modelRow(e, { selectable: false })).join("");
   const free = c.free_bytes != null ? ` · ${fmtBytes(c.free_bytes)} free` : "";
@@ -1023,15 +1119,79 @@ function renderModels() {
   renderRemakeNeed();
 }
 
+// What this computer is, and what suits it, at the top of the page.
+function renderMachine() {
+  const sys = state.system;
+  const box = $("#machine");
+  box.hidden = !sys;
+  if (!sys) return;
+  const label = (id) => state.catalog.entries.find((e) => e.id === id)?.label;
+  const row = (name, best, largest) =>
+    `<tr><th>${name}</th><td>${esc(label(best) || "Nothing fits")}</td><td>${esc(label(largest) || "Nothing fits")}</td></tr>`;
+  const gpu = sys.gpu.vendor === "apple" ? "" : sys.gpu.vendor ? ` · ${sys.gpu.name}, ${Math.round(sys.gpu.vram_gb)} GB` : " · no NVIDIA or AMD graphics card found";
+  const picks = [["ace_model", sys.recommended_ace], ["backbone", sys.recommended_backbone], ["llm_model", sys.recommended_llm]].filter(([key, id]) => id && state.settings[key] !== id);
+  box.innerHTML = `<div class="machine-head"><div><h3>This computer</h3><p class="muted small">${esc(sys.cpu)} · ${Math.round(sys.ram_gb)} GB memory${esc(gpu)}</p></div>
+    ${picks.length ? `<button class="btn ghost small" id="usePicks">Use the best picks</button>` : ""}</div>
+    <table><thead><tr><th></th><th>Best for it</th><th>Largest it can run</th></tr></thead><tbody>
+    ${row("ACE Music", sys.recommended_ace, sys.largest_ace)}${row("YuE2", sys.recommended_backbone, sys.largest_backbone)}${row("Lyrics", sys.recommended_llm, sys.largest_llm)}</tbody></table>
+    <p class="hint">Estimates from the memory each model needs. You can pick any size below; one that is too big runs slowly or stops.</p>`;
+  $("#usePicks")?.addEventListener("click", async () => {
+    try {
+      state.settings = await invoke("save_settings", { settings: { ...state.settings, ...Object.fromEntries(picks) } });
+      toast("Using the best picks. Download any that are missing.");
+    } catch (error) {
+      toast(String(error), true);
+    }
+    refreshCatalog();
+    refreshEngine();
+  });
+}
+
+async function addOwnModel(source) {
+  const button = $("#ownModelAdd");
+  const error = $("#ownModelError");
+  error.hidden = true;
+  if (!source) return $("#ownModel").focus();
+  button.disabled = true;
+  button.textContent = "Checking…";
+  try {
+    const item = await invoke("model_add", { source });
+    $("#ownModel").value = "";
+    if (item.local) {
+      state.settings = await invoke("save_settings", { settings: { ...state.settings, llm_model: item.id, llm_provider: "builtin" } });
+      toast(`Using ${item.label}`);
+    } else toast(`${item.label} added. Download it, then select it.`);
+    await refreshCatalog();
+  } catch (e) {
+    error.textContent = String(e);
+    error.hidden = false;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Add";
+  }
+}
+$("#ownModelAdd").addEventListener("click", () => addOwnModel($("#ownModel").value.trim()));
+$("#ownModel").addEventListener("keydown", (e) => e.key === "Enter" && addOwnModel(e.target.value.trim()));
+$("#ownModelFile").addEventListener("click", async () => {
+  const path = pickedPath(await dialog.open({ multiple: false, directory: false, filters: [{ name: "GGUF model", extensions: ["gguf"] }] }));
+  if (path) addOwnModel(path);
+});
+$("#ownServer").addEventListener("click", () => {
+  show("settings");
+  setProvider("ollama");
+});
+
 // Everything a first song needs, in one button.
 function renderNeeded() {
   const c = state.catalog;
   const s = state.settings;
   const llm = state.llm || {};
-  const ids = [s.backbone, "yue-vae", "yue-companion"];
+  const yueReady = state.engine && ["running", "starting", "stopped"].includes(state.engine.state);
+  const ids = s.engine === "ace" ? [s.ace_model] : s.engine === "auto" && aceInstalled() && !yueReady ? [] : [s.backbone, "yue-vae", "yue-companion"];
   if (!llm.ready) ids.push("llama-runtime", s.llm_model);
+  if (s.remote_code && s.use_remote) ids.length = 0;
   const missing = ids.map((id) => c.entries.find((e) => e.id === id)).filter((e) => e && !e.installed);
-  const busy = missing.filter((e) => e.downloading || (progress[e.id] && ["running", "verifying"].includes(progress[e.id].state)));
+  const busy = missing.filter((e) => e.downloading || (progress[e.id] && BUSY.includes(progress[e.id].state)));
   const banner = $("#needBanner");
   banner.hidden = missing.length === 0;
   if (!missing.length) return;
@@ -1065,10 +1225,11 @@ $("#view-models").addEventListener("click", async (e) => {
   try {
     if (d.dlStart) {
       const entry = state.catalog.entries.find((x) => x.id === d.dlStart);
-      if (state.catalog.free_bytes != null && entry.bytes > state.catalog.free_bytes) {
+      if (state.catalog.free_bytes != null && entry.bytes - (entry.partial || 0) > state.catalog.free_bytes) {
         toast(`Not enough disk space for ${entry.label} (${fmtBytes(entry.bytes)}).`, true);
         return;
       }
+      if (entry.problem && T.dialog && !(await T.dialog.ask(`${entry.label}: ${entry.problem}. Download it anyway?`, { title: "Large model", kind: "warning" }))) return;
       const started = await invoke("download_start", { id: d.dlStart });
       for (const id of started) {
         const e = state.catalog.entries.find((x) => x.id === id);
@@ -1079,13 +1240,15 @@ $("#view-models").addEventListener("click", async (e) => {
       await invoke("download_cancel", { id: d.dlCancel });
     } else if (d.dlDelete) {
       const entry = state.catalog.entries.find((x) => x.id === d.dlDelete);
-      const ok = T.dialog ? await T.dialog.ask(`Delete ${entry.label}? You can download it again later.`, { title: "Delete model", kind: "warning" }) : confirm("Delete?");
+      const ok = T.dialog ? await T.dialog.ask(entry.local ? `Remove ${entry.label} from the list? Your file stays where it is.` : entry.custom ? `Delete ${entry.label} and take it off the list?` : `Delete ${entry.label}? You can download it again later.`, { title: "Delete model", kind: "warning" }) : confirm("Delete?");
       if (!ok) return;
       await invoke("model_delete", { id: d.dlDelete });
+      state.settings = await invoke("get_settings");
     } else if (d.select) {
       const entry = state.catalog.entries.find((x) => x.id === d.select);
       const next = { ...state.settings };
       if (entry.kind === "backbone") next.backbone = entry.id;
+      else if (entry.kind === "ace") next.ace_model = entry.id;
       else {
         next.llm_model = entry.id;
         next.llm_provider = "builtin";
@@ -1110,6 +1273,8 @@ function fillSettings() {
     (c ? c.entries.filter((e) => e.kind === kind) : []).map((e) => `<option value="${e.id}" ${e.id === selected ? "selected" : ""}>${esc(e.label)}${e.installed ? "" : " (not downloaded)"}</option>`).join("");
   $("#llmModel").innerHTML = options("llm", s.llm_model);
   $("#backbone").innerHTML = options("backbone", s.backbone);
+  $("#aceModel").innerHTML = options("ace", s.ace_model);
+  $("#engineDefault").value = s.engine;
   $("#ollamaUrl").value = s.ollama_url;
   $("#ollamaModel").value = s.ollama_model;
   $("#openaiUrl").value = s.openai_url;
@@ -1124,9 +1289,10 @@ function fillSettings() {
   $("#enginePath").value = s.engine_path;
   $("#modelsDir").value = s.models_dir;
   setProvider(s.llm_provider);
+  refreshComputers();
   refreshStorage();
   const sys = state.system;
-  if (sys) $("#systemInfo").textContent = `${sys.cpu} · ${sys.cores} cores · ${sys.ram_gb} GB memory · ${sys.os} (${sys.arch}). The music engine and llama.cpp run on the GPU through Metal.`;
+  if (sys) $("#systemInfo").textContent = `${sys.cpu} · ${sys.cores} cores · ${sys.ram_gb} GB memory · ${sys.os} (${sys.arch}). ${sys.gpu.name && sys.gpu.vendor !== "apple" ? `Graphics: ${sys.gpu.name}, ${Math.round(sys.gpu.vram_gb)} GB. ` : ""}The music engines and llama.cpp run on the graphics processor.`;
 }
 
 let storage = null;
@@ -1163,7 +1329,7 @@ $$("[data-reveal]").forEach((b) =>
 $("#removeAllModels").addEventListener("click", async () => {
   if (!storage) return;
   const size = fmtBytes(storage.models_bytes + storage.runtime_bytes);
-  const message = `Remove all downloaded models and the llama.cpp runtime (${size})?\n\nYour songs are kept. You can download models again from the Models page.`;
+  const message = `Remove all downloaded models, the llama.cpp runtime and the ACE Music tools (${size})?\n\nYour songs are kept. You can download models again from the Models page.`;
   const ok = T.dialog ? await T.dialog.ask(message, { title: "Remove all models", kind: "warning" }) : confirm(message);
   if (!ok) return;
   try {
@@ -1190,6 +1356,8 @@ function readSettings() {
     ...state.settings,
     llm_provider: provider,
     llm_model: $("#llmModel").value || state.settings.llm_model,
+    engine: $("#engineDefault").value || state.settings.engine,
+    ace_model: $("#aceModel").value || state.settings.ace_model,
     backbone: $("#backbone").value || state.settings.backbone,
     ollama_url: $("#ollamaUrl").value.trim(),
     ollama_model: $("#ollamaModel").value.trim(),
@@ -1210,6 +1378,8 @@ function readSettings() {
 async function saveSettings(quiet = false) {
   try {
     state.settings = await invoke("save_settings", { settings: readSettings() });
+    state.songEngine = state.settings.engine;
+    setPlace(state.settings.use_remote ? "remote" : "here");
     if (!quiet) {
       $("#saveState").textContent = "Saved";
       setTimeout(() => ($("#saveState").textContent = ""), 2000);
@@ -1244,6 +1414,98 @@ $("#ollamaRefresh").addEventListener("click", async () => {
   }
 });
 
+$("#openaiRefresh").addEventListener("click", async () => {
+  try {
+    const models = await invoke("server_models", { url: $("#openaiUrl").value, key: $("#openaiKey").value });
+    $("#openaiList").innerHTML = models.map((m) => `<option value="${esc(m)}">`).join("");
+    toast(models.length ? `${models.length} models found. Click the model box to pick one.` : "The server lists no models; type the name.");
+    if (models.length === 1 && !$("#openaiModel").value) $("#openaiModel").value = models[0];
+  } catch (e) {
+    toast(String(e), true);
+  }
+});
+
+// --------------------------------------------------------- other computers
+
+const showError = (el, message) => {
+  el.hidden = !message;
+  el.textContent = message || "";
+};
+
+function renderShare(info) {
+  $("#shareOn").checked = info.on;
+  $("#shareCodeRow").hidden = !info.code;
+  $("#shareCode").value = info.code || "";
+  showError($("#shareError"), info.error);
+}
+
+async function refreshComputers() {
+  const s = state.settings;
+  $("#remoteForm").hidden = !!s.remote_code;
+  $("#remoteOn").hidden = !s.remote_code;
+  renderShare(await invoke("share_info"));
+  if (!s.remote_code) return;
+  const line = $("#remoteState");
+  line.textContent = `${s.remote_name}: checking…`;
+  try {
+    const hello = await invoke("remote_status");
+    const models = [hello.ace, hello.yue2].filter(Boolean).join(", ") || "no music model downloaded there yet";
+    line.textContent = `Connected to ${hello.name} (${hello.hardware}): ${models}`;
+    showError($("#remoteError"), "");
+  } catch (e) {
+    line.textContent = `${s.remote_name}: not reachable`;
+    showError($("#remoteError"), String(e));
+  }
+}
+
+async function setShare(on, renew = false) {
+  try {
+    renderShare(await invoke("share_set", { on, renew }));
+  } catch (e) {
+    showError($("#shareError"), String(e));
+  }
+  state.settings = await invoke("get_settings");
+}
+$("#shareOn").addEventListener("change", (e) => setShare(e.target.checked));
+$("#shareRenew").addEventListener("click", async () => {
+  await setShare(true, true);
+  toast("New code made. The old one no longer works.");
+});
+$("#shareCopy").addEventListener("click", async () => {
+  const input = $("#shareCode");
+  try {
+    await navigator.clipboard.writeText(input.value);
+  } catch {
+    input.select();
+    document.execCommand("copy");
+  }
+  toast("Connection code copied");
+});
+
+async function connectRemote(code) {
+  const button = $("#remoteConnect");
+  showError($("#remoteError"), "");
+  button.disabled = true;
+  try {
+    const hello = await invoke("remote_connect", { code });
+    $("#remoteCode").value = "";
+    state.settings = await invoke("get_settings");
+    toast(hello ? `Connected to ${hello.name}. New songs are made there.` : "Disconnected. Songs are made on this computer.");
+    setPlace(hello ? "remote" : "here");
+    await refreshComputers();
+    renderChecklist();
+  } catch (e) {
+    showError($("#remoteError"), String(e));
+  }
+  button.disabled = false;
+}
+$("#remoteConnect").addEventListener("click", () => {
+  const code = $("#remoteCode").value.trim();
+  if (code) connectRemote(code);
+  else $("#remoteCode").focus();
+});
+$("#remoteForget").addEventListener("click", () => connectRemote(""));
+
 $("#engineStart").addEventListener("click", async () => {
   await saveSettings(true);
   toast("Starting the engine…");
@@ -1274,6 +1536,7 @@ listen("job", (job) => {
   upsertJob(job);
   if (job.state === "done") {
     loadTracks().then(() => {
+      if (job.remote) return;
       toast(`“${job.title}” is ready`);
       if (!state.current || audio.paused) {
         const first = job.track_ids[0];
@@ -1285,12 +1548,16 @@ listen("job", (job) => {
   if (job.state === "running") refreshEngine();
 });
 listen("library", () => loadTracks());
+listen("jobs", async () => {
+  state.jobs = await invoke("list_jobs");
+  renderSession();
+});
 listen("engine", () => refreshEngine());
 listen("download", (p) => {
   progress[p.id] = p;
   if (p.state === "done") toast(`${(state.catalog?.entries.find((e) => e.id === p.id) || {}).label || p.id} downloaded`);
   if (p.state === "error") toast(`Download failed: ${p.error}`, true);
-  if (p.state !== "running") {
+  if (p.state !== "running" && p.state !== "preparing") {
     refreshCatalog();
     refreshEngine();
     if (state.view === "settings") refreshStorage();
@@ -1321,7 +1588,9 @@ listen("engine-log", (line) => {
     [state.settings, state.system] = await Promise.all([invoke("get_settings"), invoke("system_info")]);
     state.jobs = await invoke("list_jobs");
     await Promise.all([refreshCatalog(), refreshEngine(), loadTracks(), loadPresets()]);
-    const ready = state.engine.state !== "no_engine" && state.engine.state !== "no_models";
+    const ready = canSing();
+    state.songEngine = state.settings.engine;
+    setPlace(state.settings.use_remote ? "remote" : "here");
     show(ready ? "create" : "home");
   } catch (e) {
     toast(String(e), true);

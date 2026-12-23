@@ -33,6 +33,15 @@ pub struct Progress {
 pub struct Downloads {
     active: Mutex<HashMap<String, Arc<AtomicBool>>>,
     last: Mutex<HashMap<String, Progress>>,
+    ace: tokio::sync::Mutex<()>,
+}
+
+/// Where downloads go.
+#[derive(Clone)]
+pub struct Dirs {
+    pub models: PathBuf,
+    pub runtime: PathBuf,
+    pub cache: PathBuf,
 }
 
 impl Downloads {
@@ -51,7 +60,7 @@ impl Downloads {
     }
 
     /// Starts `item` in the background; a second start of the same id is ignored.
-    pub fn start(self: &Arc<Self>, app: AppHandle, item: Item, models_dir: PathBuf, runtime_dir: PathBuf) {
+    pub fn start(self: &Arc<Self>, app: AppHandle, item: Item, dirs: Dirs) {
         let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut active = self.active.lock().unwrap();
@@ -63,7 +72,17 @@ impl Downloads {
         let this = self.clone();
         tauri::async_runtime::spawn(async move {
             let id = item.id.to_string();
-            let result = run(&this, &app, &item, &models_dir, &runtime_dir, &cancel).await;
+            let result = if item.kind == Kind::Ace {
+                // Two ACE sizes share files, so they install one after the other.
+                let _turn = this.ace.lock().await;
+                if cancel.load(Ordering::SeqCst) {
+                    Err(anyhow::anyhow!("cancelled"))
+                } else {
+                    crate::ace::install(|progress| this.emit(&app, progress), item.id, crate::system::ace_runtime(), &dirs.models, &dirs.runtime, &dirs.cache, &cancel).await
+                }
+            } else {
+                run(&this, &app, &item, &dirs.models, &dirs.runtime, &cancel).await
+            };
             let progress = match result {
                 Ok(()) => Progress { id: id.clone(), state: "done", downloaded: 0, total: 0, bytes_per_sec: 0.0, error: None },
                 Err(_) if cancel.load(Ordering::SeqCst) => Progress { id: id.clone(), state: "cancelled", downloaded: 0, total: 0, bytes_per_sec: 0.0, error: None },
@@ -74,7 +93,7 @@ impl Downloads {
         });
     }
 
-    fn emit(&self, app: &AppHandle, progress: Progress) {
+    pub fn emit(&self, app: &AppHandle, progress: Progress) {
         self.last.lock().unwrap().insert(progress.id.clone(), progress.clone());
         let _ = app.emit("download", progress);
     }
@@ -91,6 +110,7 @@ pub fn destination(item: &Item, models_dir: &Path, runtime_dir: &Path) -> PathBu
 pub fn installed(item: &Item, models_dir: &Path, runtime_dir: &Path) -> bool {
     match item.kind {
         Kind::LlmRuntime => crate::llm::find_llama_server(runtime_dir).is_some(),
+        Kind::Ace => crate::ace::installed(item.id, models_dir, runtime_dir, crate::system::ace_runtime()),
         _ => {
             let path = destination(item, models_dir, runtime_dir);
             match std::fs::metadata(&path) {
@@ -104,6 +124,30 @@ pub fn installed(item: &Item, models_dir: &Path, runtime_dir: &Path) -> bool {
 async fn run(downloads: &Downloads, app: &AppHandle, item: &Item, models_dir: &Path, runtime_dir: &Path, cancel: &AtomicBool) -> Result<()> {
     let destination = destination(item, models_dir, runtime_dir);
     let parent = destination.parent().context("destination has no folder")?;
+    let report = |state: &'static str, downloaded: u64, total: u64, rate: f64| downloads.emit(app, Progress { id: item.id.into(), state, downloaded, total, bytes_per_sec: rate, error: None });
+    fetch(item, parent, cancel, |downloaded, total, rate| match rate {
+        Some(rate) => report("running", downloaded, total, rate),
+        None => report("verifying", downloaded, total, 0.0),
+    })
+    .await?;
+
+    if item.kind == Kind::LlmRuntime {
+        report("verifying", 0, 0, 0.0);
+        let archive = destination.clone();
+        let target = runtime_dir.join("llama");
+        tokio::task::spawn_blocking(move || unpack(&archive, &target)).await??;
+        let _ = tokio::fs::remove_file(&destination).await;
+        if crate::llm::find_llama_server(runtime_dir).is_none() {
+            bail!("the llama.cpp archive holds no llama-server");
+        }
+    }
+    Ok(())
+}
+
+/// Fetches one file into `parent`, resumed and checked. `report` gets the
+/// bytes so far, the total, and the speed (`None` while checking).
+pub async fn fetch(item: &Item, parent: &Path, cancel: &AtomicBool, report: impl Fn(u64, u64, Option<f64>)) -> Result<()> {
+    let destination = parent.join(item.filename);
     tokio::fs::create_dir_all(parent).await?;
     let part = destination.with_file_name(format!("{}.part", item.filename));
 
@@ -149,7 +193,7 @@ async fn run(downloads: &Downloads, app: &AppHandle, item: &Item, models_dir: &P
             if last_emit.elapsed() > Duration::from_millis(250) {
                 last_emit = Instant::now();
                 let rate = since_start as f64 / started.elapsed().as_secs_f64().max(0.001);
-                downloads.emit(app, Progress { id: item.id.into(), state: "running", downloaded, total, bytes_per_sec: rate, error: None });
+                report(downloaded, total, Some(rate));
             }
         }
         file.flush().await?;
@@ -168,7 +212,7 @@ async fn run(downloads: &Downloads, app: &AppHandle, item: &Item, models_dir: &P
         bail!("{} downloaded empty", item.filename);
     }
     if let Some(expected) = item.sha256 {
-        downloads.emit(app, Progress { id: item.id.into(), state: "verifying", downloaded: size, total: size, bytes_per_sec: 0.0, error: None });
+        report(size, size, None);
         let actual = sha256_file(&part, cancel).await?;
         if actual != expected {
             let _ = tokio::fs::remove_file(&part).await;
@@ -176,17 +220,6 @@ async fn run(downloads: &Downloads, app: &AppHandle, item: &Item, models_dir: &P
         }
     }
     tokio::fs::rename(&part, &destination).await?;
-
-    if item.kind == Kind::LlmRuntime {
-        downloads.emit(app, Progress { id: item.id.into(), state: "verifying", downloaded: size, total: size, bytes_per_sec: 0.0, error: None });
-        let archive = destination.clone();
-        let target = runtime_dir.join("llama");
-        tokio::task::spawn_blocking(move || unpack(&archive, &target)).await??;
-        let _ = tokio::fs::remove_file(&destination).await;
-        if crate::llm::find_llama_server(runtime_dir).is_none() {
-            bail!("the llama.cpp archive holds no llama-server");
-        }
-    }
     Ok(())
 }
 
@@ -207,7 +240,7 @@ async fn sha256_file(path: &Path, cancel: &AtomicBool) -> Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-fn unpack(archive: &Path, target: &Path) -> Result<()> {
+pub fn unpack(archive: &Path, target: &Path) -> Result<()> {
     if target.exists() {
         std::fs::remove_dir_all(target)?;
     }
@@ -224,12 +257,18 @@ fn unpack(archive: &Path, target: &Path) -> Result<()> {
 }
 
 pub fn delete(item: &Item, models_dir: &Path, runtime_dir: &Path) -> Result<()> {
+    if item.local {
+        return Ok(());
+    }
     if item.kind == Kind::LlmRuntime {
         let dir = runtime_dir.join("llama");
         if dir.exists() {
             std::fs::remove_dir_all(dir)?;
         }
         return Ok(());
+    }
+    if item.kind == Kind::Ace {
+        return crate::ace::delete(item.id, models_dir, crate::system::ace_runtime());
     }
     let path = destination(item, models_dir, runtime_dir);
     for candidate in [path.clone(), path.with_file_name(format!("{}.part", item.filename))] {
@@ -242,6 +281,10 @@ pub fn delete(item: &Item, models_dir: &Path, runtime_dir: &Path) -> Result<()> 
 
 /// Bytes already downloaded into a `.part`, so the UI can offer "resume".
 pub fn partial_bytes(item: &Item, models_dir: &Path, runtime_dir: &Path) -> u64 {
+    if item.kind == Kind::Ace {
+        let held = crate::ace::held(item.id, models_dir, crate::system::ace_runtime());
+        return held.min(item.bytes);
+    }
     let path = destination(item, models_dir, runtime_dir);
     std::fs::metadata(path.with_file_name(format!("{}.part", item.filename))).map(|meta| meta.len()).unwrap_or(0)
 }

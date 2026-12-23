@@ -187,14 +187,16 @@ mod live {
     use crate::settings::LlmProvider;
 
     /// `CADENZA_LLM_URL=http://127.0.0.1:8080 cargo test live -- --ignored --nocapture`:
-    /// writes a few songs with a running OpenAI-compatible server.
+    /// writes a few songs with a running OpenAI-compatible server. A gateway may
+    /// also need CADENZA_LLM_MODEL and CADENZA_LLM_KEY.
     #[tokio::test]
     #[ignore]
     async fn writes_tags_and_lyrics() {
         let settings = Settings {
             llm_provider: LlmProvider::OpenAi,
             openai_url: std::env::var("CADENZA_LLM_URL").expect("CADENZA_LLM_URL"),
-            openai_model: "local".into(),
+            openai_model: std::env::var("CADENZA_LLM_MODEL").unwrap_or("local".into()),
+            openai_key: std::env::var("CADENZA_LLM_KEY").unwrap_or_default(),
             ..Settings::default()
         };
         let briefs = [
@@ -205,8 +207,9 @@ mod live {
         ];
         for (description, language, preset) in briefs {
             let brief = Brief { description, lyrics: "", title: "", language, instrumental: false, duration: 120.0, preset: preset.and_then(styles::find) };
+            let started = std::time::Instant::now();
             let written = write(&settings, &brief).await.unwrap();
-            println!("=== {description}\nTITLE {}\nSTYLE {}\n{}\nSECTIONS {:?}\n", written.title, written.style, written.lyrics, styles::score_sections(&written.lyrics));
+            println!("TOOK {:.0}s\n=== {description}\nTITLE {}\nSTYLE {}\n{}\nSECTIONS {:?}\n", started.elapsed().as_secs_f64(), written.title, written.style, written.lyrics, styles::score_sections(&written.lyrics));
             assert!(written.style.contains(','), "tags, not prose: {}", written.style);
         }
     }

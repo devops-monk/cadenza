@@ -70,6 +70,21 @@
             </div>
             <p class="muted small" id="tabHint">Write a prompt, and lyrics if you like. Get a song of your own.</p>
 
+            <div class="field">
+              <div class="label-row"><label>Music model</label><span class="spacer"></span>
+                <span class="muted small">With <button class="link" data-url="https://acemusic.ai">ACE Music</button> and YuE2</span></div>
+              <div class="seg wide engine-seg" id="engineSeg" role="group" aria-label="Music model">
+                <button data-engine="auto" class="active">Auto</button>
+                <button data-engine="ace">ACE Music</button>
+                <button data-engine="yue2">YuE2</button>
+              </div>
+              <div class="seg wide engine-seg" id="placeSeg" role="group" aria-label="Where to make it" hidden>
+                <button data-place="here">This computer</button>
+                <button data-place="remote" id="placeRemote"></button>
+              </div>
+              <p class="hint" id="engineHint"></p>
+            </div>
+
             <div class="field cover-only">
               <div class="label-row"><label>Recording</label><span class="req">Required</span></div>
               <button class="file-pick" id="coverPick">
@@ -168,7 +183,7 @@
                   <label for="variations">Variations</label>
                   <select id="variations"><option>1</option><option>2</option><option>3</option><option>4</option></select>
                 </div>
-                <div class="field">
+                <div class="field yue-only">
                   <label for="steps">Quality steps <span class="value" id="stepsValue">32</span></label>
                   <input id="steps" type="range" min="8" max="64" step="4" value="32" />
                 </div>
@@ -176,18 +191,18 @@
                   <label for="temperature">Creativity <span class="value" id="temperatureValue">1.00</span></label>
                   <input id="temperature" type="range" min="0.6" max="1.4" step="0.05" value="1.0" />
                 </div>
-                <div class="field">
+                <div class="field yue-only">
                   <label for="cfgScale">Style strength</label>
                   <select id="cfgScale">
                     <option value="">Normal</option>
                     <option value="1.2">Strong (follows the style closer, about 2× slower)</option>
                   </select>
                 </div>
-                <div class="field">
+                <div class="field yue-only">
                   <label for="guideScore">Score guidance</label>
                   <label class="check"><input type="checkbox" id="guideScore" checked /> Varied chords, sections in lyric order</label>
                 </div>
-                <div class="field">
+                <div class="field yue-only">
                   <label for="lmSeed">Composition seed</label>
                   <input id="lmSeed" type="number" placeholder="Random" />
                 </div>
@@ -250,15 +265,28 @@
             <div><strong id="needTitle"></strong><span class="muted" id="needText"></span></div>
             <button class="btn primary" id="downloadRequired">Download what's needed</button>
           </div>
+          <section class="machine card" id="machine" hidden></section>
           <section class="model-group">
-            <h3>Music engine <span class="badge">YuE2 · CC BY-NC 4.0</span></h3>
-            <p class="muted small">Pick one size. Bigger sizes sound a little better and need more memory. The VAE and the companion are shared by every size.</p>
+            <h3>ACE Music <span class="badge">V1 Flash · community license</span></h3>
+            <p class="muted small">Songs of up to 10 minutes. Pick any size; the sizes share most of their files, so adding a second one is a small download. The first one also sets up its own Python tools, which can take 20 minutes. Free for personal use, and for businesses earning under $500,000 a year, under the <button class="link" data-url="https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE">ACE Music license</button>. More at <button class="link" data-url="https://acemusic.ai">ACE Music</button>.</p>
+            <div id="modelsAce"></div>
+          </section>
+          <section class="model-group">
+            <h3>YuE2 <span class="badge">CC BY-NC 4.0</span></h3>
+            <p class="muted small">Songs of up to 6 minutes, and remakes of recordings. Pick one size. Bigger sizes sound a little better and need more memory. The VAE and the companion are shared by every size.</p>
             <div id="modelsMusic"></div>
           </section>
           <section class="model-group">
             <h3>Language model <span class="badge">writes lyrics, titles and styles</span></h3>
             <p class="muted small">Used when you leave the lyrics empty. Pick one size, or connect Ollama / another server in Settings to use any model you like.</p>
             <div id="modelsLlm"></div>
+            <div class="add-model card">
+              <strong>Add your own model</strong>
+              <p class="muted small">Any text model in GGUF format, of any size: paste the link of a .gguf file from Hugging Face, or choose one you already have.</p>
+              <div class="row"><input id="ownModel" type="text" placeholder="https://huggingface.co/…/model.gguf" aria-label="Link to a GGUF model" /><button class="btn primary small" id="ownModelAdd">Add</button><button class="btn ghost small" id="ownModelFile">Choose a file…</button></div>
+              <p class="form-error" id="ownModelError" hidden></p>
+              <p class="muted small">Running models on another computer in your home or office? <button class="link" id="ownServer">Connect to it in Settings</button> with Ollama or any OpenAI-compatible server.</p>
+            </div>
           </section>
           <section class="model-group">
             <h3>Remakes <span class="badge">optional</span></h3>
@@ -278,7 +306,7 @@
             <div class="seg wide" id="providerSeg">
               <button data-provider="builtin">Built-in (llama.cpp)</button>
               <button data-provider="ollama">Ollama</button>
-              <button data-provider="open_ai">OpenAI-compatible</button>
+              <button data-provider="open_ai">Custom server</button>
             </div>
             <div class="provider-pane" data-pane="builtin">
               <div class="field"><label>Model</label><select id="llmModel"></select></div>
@@ -286,21 +314,24 @@
             </div>
             <div class="provider-pane" data-pane="ollama">
               <div class="grid2">
-                <div class="field"><label>Ollama URL</label><input id="ollamaUrl" type="text" /></div>
+                <div class="field"><label>Ollama URL</label><input id="ollamaUrl" type="text" placeholder="http://127.0.0.1:11434" /></div>
                 <div class="field"><label>Model</label>
                   <div class="row"><input id="ollamaModel" type="text" list="ollamaList" placeholder="gemma3:12b" /><button class="btn ghost small" id="ollamaRefresh">Refresh</button></div>
                   <datalist id="ollamaList"></datalist>
                 </div>
               </div>
-              <p class="hint">Any model you pulled — <code>ollama pull qwen3:32b</code> — big machines can use big models.</p>
+              <p class="hint">Any model you pulled — <code>ollama pull qwen3:32b</code> — big machines can use big models. For Ollama on another computer, use its address, such as <code>http://192.168.1.20:11434</code>.</p>
             </div>
             <div class="provider-pane" data-pane="open_ai">
               <div class="grid2">
-                <div class="field"><label>Server URL</label><input id="openaiUrl" type="text" placeholder="http://127.0.0.1:1234" /></div>
-                <div class="field"><label>Model</label><input id="openaiModel" type="text" /></div>
-                <div class="field"><label>API key</label><input id="openaiKey" type="password" placeholder="Not needed for local servers" /></div>
+                <div class="field"><label>Server URL</label><input id="openaiUrl" type="text" placeholder="https://litellm.example.com" /></div>
+                <div class="field"><label>API key</label><input id="openaiKey" type="password" autocomplete="off" placeholder="Not needed for most local servers" /></div>
+                <div class="field"><label>Model name</label>
+                  <div class="row"><input id="openaiModel" type="text" list="openaiList" placeholder="As your server names it" /><button class="btn ghost small" id="openaiRefresh">List models</button></div>
+                  <datalist id="openaiList"></datalist>
+                </div>
               </div>
-              <p class="hint">LM Studio, vLLM, llama.cpp on another box — anything that speaks <code>/v1/chat/completions</code>.</p>
+              <p class="hint">LiteLLM on your own domain, LM Studio, vLLM or any OpenAI-compatible server. Your song descriptions are sent to it. The key is kept on this computer, in Cadenza's settings file.</p>
             </div>
             <div class="row">
               <button class="btn ghost small" id="llmTest">Test</button>
@@ -310,10 +341,14 @@
           </section>
 
           <section class="card settings-card">
-            <h3>Music engine</h3>
+            <h3>Music engines</h3>
             <div class="grid2">
-              <div class="field"><label>Model size</label><select id="backbone"></select></div>
-              <div class="field"><label>Context (memory)</label>
+              <div class="field"><label>Music model for new songs</label>
+                <select id="engineDefault"><option value="auto">Auto — best for the language</option><option value="ace">ACE Music</option><option value="yue2">YuE2</option></select>
+              </div>
+              <div class="field"><label>ACE Music size</label><select id="aceModel"></select></div>
+              <div class="field"><label>YuE2 size</label><select id="backbone"></select></div>
+              <div class="field"><label>YuE2 context (memory)</label>
                 <select id="maxSeq">
                   <option value="">Full — songs up to 6 min</option>
                   <option value="16384">16k — less memory</option>
@@ -329,8 +364,8 @@
                 <select id="mp3Bitrate"><option>128</option><option>192</option><option>256</option><option>320</option></select>
               </div>
             </div>
-            <label class="check"><input type="checkbox" id="keepLoaded" /> Keep the whole model in memory between stages (faster, needs 24 GB+)</label>
-            <label class="check"><input type="checkbox" id="useCompanion" /> Use the realaudio decoder companion</label>
+            <label class="check"><input type="checkbox" id="keepLoaded" /> Keep the whole YuE2 model in memory between stages (faster, needs 24 GB+)</label>
+            <label class="check"><input type="checkbox" id="useCompanion" /> Use the realaudio decoder companion (YuE2)</label>
             <div class="field"><label>yue-server path</label><input id="enginePath" type="text" placeholder="Bundled engine" /></div>
             <div class="field"><label>Models folder</label><input id="modelsDir" type="text" placeholder="App data folder" /></div>
             <div class="row">
@@ -339,6 +374,23 @@
               <button class="btn ghost small" id="engineLogBtn">Show log</button>
             </div>
             <pre class="log" id="engineLog" hidden></pre>
+          </section>
+
+          <section class="card settings-card" id="computers">
+            <h3>Other computers</h3>
+            <p class="muted small">Make songs on a stronger computer that also runs Cadenza, on the same network.</p>
+            <div class="field">
+              <label for="remoteCode">Use another computer</label>
+              <div class="row" id="remoteForm"><input id="remoteCode" type="password" autocomplete="off" placeholder="Paste its connection code: cadenza://…" /><button class="btn primary small" id="remoteConnect">Connect</button></div>
+              <div class="row" id="remoteOn" hidden><span id="remoteState"></span><span class="spacer"></span><button class="btn ghost small" id="remoteForget">Disconnect</button></div>
+              <p class="form-error" id="remoteError" hidden></p>
+            </div>
+            <div class="field">
+              <label class="toggle"><input type="checkbox" id="shareOn" /><span class="track"></span>Share this computer</label>
+              <p class="hint">Turn this on at the strong computer, then paste its code on the other one. Whoever has the code can make songs here, but can't see your library. Keep Cadenza open and the computer awake. Use it on a network you trust: songs travel unencrypted.</p>
+              <div class="row" id="shareCodeRow" hidden><input id="shareCode" type="text" readonly aria-label="Connection code" /><button class="btn ghost small" id="shareCopy">Copy</button><button class="btn ghost small" id="shareRenew" title="Old codes stop working">New code</button></div>
+              <p class="form-error" id="shareError" hidden></p>
+            </div>
           </section>
 
           <section class="card settings-card">
@@ -353,7 +405,7 @@
               </div>
               <div class="storage-row">
                 <span class="swatch seg-runtime"></span>
-                <div><strong>Language model runtime</strong><div class="muted small">llama.cpp</div></div>
+                <div><strong>Runtimes</strong><div class="muted small">llama.cpp and the ACE Music tools</div></div>
                 <span class="storage-size" id="storageRuntime">—</span>
                 <span></span>
               </div>
