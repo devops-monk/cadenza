@@ -96,20 +96,50 @@ fn parse(reply: &str) -> Option<Written> {
     (!written.style.is_empty()).then_some(written)
 }
 
-/// Section tags on lines of their own, as YuE2 was trained on.
+/// The section tag a line stands for: `[Chorus]`, but also `Chorus`,
+/// `Verse 2:` or `(Bridge)`, which would otherwise be sung as words.
+fn section_tag(line: &str) -> Option<String> {
+    let bare = line.trim_matches(|c| c == '*' || c == '#').trim();
+    if bare.starts_with('[') && bare.ends_with(']') {
+        return Some(bare.to_string());
+    }
+    let name = bare.trim_matches(|c: char| matches!(c, '(' | ')' | ':' | '*')).trim();
+    let word = name.trim_end_matches(|c: char| c.is_ascii_digit() || c.is_whitespace()).to_lowercase();
+    const NAMES: [&str; 17] = [
+        "intro", "verse", "pre-chorus", "pre chorus", "prechorus", "chorus", "final chorus", "post-chorus", "post chorus", "hook", "refrain", "bridge", "interlude", "instrumental", "solo", "outro",
+        "guitar solo",
+    ];
+    NAMES.contains(&word.as_str()).then(|| format!("[{name}]"))
+}
+
+/// Section tags on lines of their own, as the models were trained on. Lyrics
+/// without any are split at their blank lines: one endless verse makes a
+/// model skip lines.
 pub fn tidy_lyrics(lyrics: &str) -> String {
-    let mut out = Vec::new();
-    for line in lyrics.replace("\r\n", "\n").lines() {
-        let line = line.trim();
-        let bare = line.trim_matches(|c| c == '*' || c == '#').trim();
-        if bare.starts_with('[') && bare.ends_with(']') {
-            if out.last().is_some_and(|last: &String| !last.is_empty()) {
+    let lines: Vec<String> = lyrics.replace("\r\n", "\n").lines().map(|line| line.trim().to_string()).collect();
+    let tagged = lines.iter().any(|line| section_tag(line).is_some());
+    let mut out: Vec<String> = Vec::new();
+    let mut sung = 0;
+    for (index, line) in lines.iter().enumerate() {
+        if let Some(tag) = section_tag(line) {
+            if out.last().is_some_and(|last| !last.is_empty()) {
                 out.push(String::new());
             }
-            out.push(bare.to_string());
-        } else {
-            out.push(line.to_string());
+            out.push(tag);
+            continue;
         }
+        let more = lines[index..].iter().any(|line| !line.is_empty());
+        if !tagged && line.is_empty() && sung >= 4 && more {
+            out.extend([String::new(), "[Verse]".into()]);
+            sung = 0;
+            continue;
+        }
+        // The blank line after a tag of our own would part it from its words.
+        if line.is_empty() && out.last().is_some_and(|last| last == "[Verse]") {
+            continue;
+        }
+        sung += usize::from(!line.is_empty());
+        out.push(line.clone());
     }
     let text = out.join("\n");
     let text = text.trim();
@@ -118,6 +148,25 @@ pub fn tidy_lyrics(lyrics: &str) -> String {
     } else {
         format!("[Verse]\n{text}")
     }
+}
+
+/// How long lyrics take to sing, in seconds, with the music around them:
+/// about 5 seconds a line, more for long lines. Zero without words.
+pub fn singing_time(lyrics: &str) -> f32 {
+    let lines = lines_to_sing(lyrics);
+    if lines == 0.0 { 0.0 } else { lines * 5.0 + 15.0 }
+}
+
+/// Room for a slow singer. For a model that ends the song by itself and only
+/// needs to know when it must stop.
+pub fn singing_room(lyrics: &str) -> f32 {
+    let lines = lines_to_sing(lyrics);
+    if lines == 0.0 { 0.0 } else { lines * 7.0 + 30.0 }
+}
+
+/// Lines with words, a line of more than 9 words counting for more than one.
+fn lines_to_sing(lyrics: &str) -> f32 {
+    lyrics.lines().map(str::trim).filter(|line| !line.is_empty() && section_tag(line).is_none()).map(|line| (line.split_whitespace().count() as f32 / 9.0).max(1.0)).sum()
 }
 
 pub async fn write(settings: &Settings, brief: &Brief<'_>) -> Result<Written> {
@@ -177,6 +226,10 @@ mod tests {
     fn untagged_lyrics_get_a_verse_and_sections_get_space() {
         assert_eq!(tidy_lyrics("a\nb"), "[Verse]\na\nb");
         assert_eq!(tidy_lyrics("[Verse]\na\n[Chorus]\nb"), "[Verse]\na\n\n[Chorus]\nb");
+        assert_eq!(tidy_lyrics("Verse 1\na\n\nChorus:\nb\n(Bridge)\nc"), "[Verse 1]\na\n\n[Chorus]\nb\n\n[Bridge]\nc");
+        // Words that only begin like a tag are sung.
+        assert_eq!(tidy_lyrics("[Verse]\nChorus of angels"), "[Verse]\nChorus of angels");
+        assert_eq!(tidy_lyrics("a\nb\nc\nd\n\ne\nf\n"), "[Verse]\na\nb\nc\nd\n\n[Verse]\ne\nf");
         assert_eq!(fallback_title("compose a hindi song"), "Compose a hindi song");
     }
 }
@@ -212,5 +265,15 @@ mod live {
             println!("TOOK {:.0}s\n=== {description}\nTITLE {}\nSTYLE {}\n{}\nSECTIONS {:?}\n", started.elapsed().as_secs_f64(), written.title, written.style, written.lyrics, styles::score_sections(&written.lyrics));
             assert!(written.style.contains(','), "tags, not prose: {}", written.style);
         }
+    }
+
+    #[test]
+    fn long_lyrics_get_the_time_they_need() {
+        let song = |lines: usize| format!("[Verse]\n{}", "one two three four five six\n".repeat(lines));
+        assert_eq!((singing_time("[Intro]\n\n[Verse]"), singing_room("")), (0.0, 0.0));
+        // 35 lines were cut at 3:00 before.
+        assert!(singing_time(&song(35)) > 180.0 && singing_room(&song(35)) > 240.0);
+        assert!(singing_time(&song(12)) < 90.0);
+        assert!(singing_time(&"word ".repeat(18)) > singing_time("word word"));
     }
 }

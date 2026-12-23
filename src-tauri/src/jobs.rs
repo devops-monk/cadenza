@@ -566,11 +566,13 @@ async fn run(app: &AppHandle, id: &str, request: SongRequest, cancel: &AtomicBoo
     // 2. Engine. The lyrics are known now, so their language and length count.
     let choice = choose(app, &SongRequest { lyrics: if request.instrumental { String::new() } else { written.lyrics.clone() }, style: written.style.clone(), ..request.clone() }).map_err(anyhow::Error::msg)?;
     update(app, id, |job| job.engine = choice.engine.name().into());
+    // The chosen length is a wish: every line of the lyrics gets its time.
+    let needed = if request.instrumental { 0.0 } else { songwriter::singing_time(&written.lyrics) };
     if choice.engine == Engine::Ace {
         let mut body = json!({
             "caption": written.style,
             "lyrics": if request.instrumental { "" } else { written.lyrics.as_str() },
-            "duration": request.duration.clamp(10.0, crate::ace::MAX_SECONDS),
+            "duration": request.duration.max(needed).clamp(10.0, crate::ace::MAX_SECONDS),
             "abc": request.cot != "off",
             "seed": request.seed.unwrap_or_else(random_seed),
         });
@@ -583,7 +585,7 @@ async fn run(app: &AppHandle, id: &str, request: SongRequest, cancel: &AtomicBoo
         let mut body = json!({
             "caption": written.style,
             "lyrics": if request.instrumental { "[Instrumental]" } else { written.lyrics.as_str() },
-            "duration": request.duration.clamp(10.0, crate::step::MAX_SECONDS),
+            "duration": request.duration.max(needed).clamp(10.0, crate::step::MAX_SECONDS),
             "vocal_language": if request.instrumental { "" } else { crate::step::language(&request.language) },
             "seed": request.seed.unwrap_or_else(random_seed),
         });
@@ -624,11 +626,16 @@ async fn run(app: &AppHandle, id: &str, request: SongRequest, cancel: &AtomicBoo
         }
     }
 
+    // YuE2 ends a song by itself and stops dead at its length, so it gets
+    // room to spare, up to its 6 minutes. A small context has no such room.
+    let small = settings.max_seq.is_some_and(|size| size < 12_000);
+    let room = if request.instrumental || small { 0.0 } else { songwriter::singing_room(&written.lyrics).min(360.0) };
+    let length = request.duration.max(room);
     let mut body = json!({
         "style": written.style,
         "lyrics": written.lyrics,
         "cot": if request.cover_audio.is_some() && !request.continues() { if request.melody_only { "melody" } else { "full" } } else { request.cot.as_str() },
-        "duration": request.duration.clamp(10.0, 600.0),
+        "duration": length.clamp(10.0, 600.0),
         "steps": request.steps.clamp(1, 200),
         "lm_seed": request.lm_seed.unwrap_or_else(random_seed),
         "seed": request.seed.unwrap_or_else(random_seed),
@@ -649,7 +656,7 @@ async fn run(app: &AppHandle, id: &str, request: SongRequest, cancel: &AtomicBoo
         body["source_end"] = json!(end);
         // The new song must outlast the section it starts with.
         if end > 0.0 {
-            body["duration"] = json!(request.duration.clamp(10.0, 600.0).max(end - start + 20.0).min(600.0));
+            body["duration"] = json!(length.clamp(10.0, 600.0).max(end - start + room.max(20.0)).min(600.0));
         }
     }
     if let Some(temperature) = request.temperature {

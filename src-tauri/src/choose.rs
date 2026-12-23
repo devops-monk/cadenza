@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::jobs::SongRequest;
-use crate::{ace, styles};
+use crate::{ace, songwriter, styles};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -44,6 +44,9 @@ impl Engine {
 pub struct Choice {
     pub engine: Engine,
     pub reason: String,
+    /// What the user should know before starting, such as lyrics too long to fit.
+    #[serde(default)]
+    pub warning: String,
 }
 
 /// Which engines have everything they need.
@@ -100,6 +103,15 @@ fn indian(request: &SongRequest) -> bool {
 /// `parent` is the engine of the track a variation starts from. A song for
 /// commercial use never comes from an engine whose licence forbids it.
 pub fn choose(request: &SongRequest, default: &str, ready: Ready, parent: Option<Engine>, commercial: bool) -> Result<Choice, String> {
+    let mut choice = allowed(request, default, ready, parent, commercial)?;
+    let (need, most) = (songwriter::singing_time(&request.lyrics), if choice.engine == Engine::Yue2 { YUE_SECONDS } else { ace::MAX_SECONDS });
+    if parent.is_none() && !request.instrumental && need > most {
+        choice.warning = format!("These lyrics need about {} minutes and {} stops at {}, so the end may be missing. Shorten them, or make two songs.", (need / 60.0).ceil(), choice.engine.name(), most / 60.0);
+    }
+    Ok(choice)
+}
+
+fn allowed(request: &SongRequest, default: &str, ready: Ready, parent: Option<Engine>, commercial: bool) -> Result<Choice, String> {
     if !commercial {
         return best(request, default, ready, parent);
     }
@@ -132,7 +144,7 @@ fn length(request: &SongRequest) -> usize {
 }
 
 fn best(request: &SongRequest, default: &str, ready: Ready, parent: Option<Engine>) -> Result<Choice, String> {
-    let pick = |engine, reason: &str| Ok(Choice { engine, reason: reason.into() });
+    let pick = |engine, reason: &str| Ok(Choice { engine, reason: reason.into(), warning: String::new() });
     if let Some(engine) = parent {
         return pick(engine, "a variation stays with the engine that made the song");
     }
@@ -148,6 +160,15 @@ fn best(request: &SongRequest, default: &str, ready: Ready, parent: Option<Engin
         "yue2" if request.duration > YUE_SECONDS => return Err("YuE2 makes songs of up to 6 minutes. Choose a shorter length, or ACE Music.".into()),
         "yue2" => return pick(Engine::Yue2, "your choice"),
         _ => {}
+    }
+    // Lyrics that YuE2 has no time for go to a model that has.
+    if request.duration <= YUE_SECONDS && !request.instrumental && songwriter::singing_time(&request.lyrics) > YUE_SECONDS {
+        if ready.ace && text <= ace::MAX_TEXT {
+            return pick(Engine::Ace, "these lyrics need more than 6 minutes");
+        }
+        if ready.step {
+            return pick(Engine::Step, "these lyrics need more than 6 minutes");
+        }
     }
     // ACE-Step fills in where neither of the others can.
     if ready.step && !ready.ace && (!ready.yue2 || request.duration > YUE_SECONDS) {
@@ -205,7 +226,7 @@ mod tests {
     #[test]
     fn limits_and_missing_engines() {
         use serde_json::json;
-        let long = "word ".repeat(1000);
+        let long = "word word word word word word word word\n".repeat(60) + &"longwordlongword ".repeat(110);
         assert_eq!(auto(json!({ "lyrics": long })), Engine::Yue2);
         assert!(choose(&request(json!({ "lyrics": long, "engine": "ace" })), "auto", BOTH, None, false).is_err());
         assert_eq!(auto(json!({ "duration": 480, "language": "Hindi" })), Engine::Ace);
@@ -230,6 +251,19 @@ mod tests {
         assert_eq!(pick(json!({ "language": "Hindi" }), true, false, true), Engine::Step);
         assert_eq!(pick(json!({ "lyrics": "word ".repeat(1000) }), true, true, true), Engine::Step);
         assert!(choose(&request(json!({ "cover_audio": "/tmp/a.mp3", "engine": "step" })), "auto", BOTH, None, false).is_err());
+    }
+
+    #[test]
+    fn very_long_lyrics_leave_yue2_or_warn() {
+        use serde_json::json;
+        let lyrics = "मेरा दिल गाता है\n".repeat(80);
+        let pick = |engine: &str, ready| choose(&request(json!({ "lyrics": lyrics, "engine": engine })), "auto", ready, None, false).unwrap();
+        assert_eq!(pick("auto", BOTH).engine, Engine::Ace);
+        assert_eq!(pick("auto", Ready { yue2: true, ace: false, step: true }).engine, Engine::Step);
+        assert!(pick("auto", BOTH).warning.is_empty());
+        let alone = pick("auto", Ready { yue2: true, ace: false, step: false });
+        assert!(alone.engine == Engine::Yue2 && alone.warning.contains("stops at 6"), "{}", alone.warning);
+        assert!(pick("yue2", BOTH).warning.contains("YuE2"));
     }
 
     #[test]

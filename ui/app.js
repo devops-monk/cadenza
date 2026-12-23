@@ -260,7 +260,7 @@ function refreshChoice() {
       // The other computer can answer late, after the form has moved on.
       if (turn !== choiceTurn) return;
       const name = ENGINE_NAMES[choice.engine];
-      hint.textContent = state.songEngine === "auto" ? `Will use ${name}: ${choice.reason}.` : "";
+      hint.textContent = [state.songEngine === "auto" ? `Will use ${name}: ${choice.reason}.` : "", choice.warning].filter(Boolean).join(" ");
     } catch (error) {
       if (turn === choiceTurn) hint.textContent = String(error);
     }

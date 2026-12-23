@@ -378,7 +378,7 @@ mod tests {
             Hello { service: "cadenza".into(), version: "0".into(), name: "Studio PC".into(), hardware: "RTX 4090".into(), ace: Some("16-bit".into()), step: None, yue2: None }
         }
         fn choose(&self, _: &SongRequest) -> Result<Choice, String> {
-            Ok(Choice { engine: Engine::Ace, reason: "for this language".into() })
+            Ok(Choice { engine: Engine::Ace, reason: "for this language".into(), warning: String::new() })
         }
         fn create(&self, request: SongRequest) -> Answer<Job> {
             self.asked.lock().unwrap().push(request);
