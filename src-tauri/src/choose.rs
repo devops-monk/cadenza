@@ -11,6 +11,7 @@ use crate::{ace, styles};
 pub enum Engine {
     Yue2,
     Ace,
+    Step,
 }
 
 impl Engine {
@@ -18,14 +19,24 @@ impl Engine {
         match self {
             Engine::Yue2 => "YuE2",
             Engine::Ace => "ACE Music",
+            Engine::Step => "ACE-Step",
+        }
+    }
+
+    /// The engine a saved track names; tracks from before the choice are YuE2's.
+    pub fn of_track(name: &str) -> Self {
+        match name {
+            "ace" => Engine::Ace,
+            "step" => Engine::Step,
+            _ => Engine::Yue2,
         }
     }
 
     /// Whether the licence of its weights lets people earn money with the
     /// songs. YuE2 is CC BY-NC 4.0; ACE Music allows it up to a revenue of
-    /// USD 500,000 a year.
+    /// USD 500,000 a year, and ACE-Step is MIT.
     pub fn commercial(self) -> bool {
-        self == Engine::Ace
+        self != Engine::Yue2
     }
 }
 
@@ -40,6 +51,7 @@ pub struct Choice {
 pub struct Ready {
     pub yue2: bool,
     pub ace: bool,
+    pub step: bool,
 }
 
 /// The longest song YuE2 makes, in seconds.
@@ -99,14 +111,24 @@ pub fn choose(request: &SongRequest, default: &str, ready: Ready, parent: Option
     }
     let asked = if request.engine.trim().is_empty() { default } else { request.engine.trim() };
     if asked == "yue2" && parent.is_none() {
-        return Err("YuE2 is for personal use only. Choose Auto or ACE Music for a song you want to earn money with.".into());
+        return Err("YuE2 is for personal use only. Choose Auto, ACE Music or ACE-Step for a song you want to earn money with.".into());
     }
-    if !ready.ace {
-        return Err("Songs for commercial use need ACE Music. Open Models to download it.".into());
+    if !ready.ace && !ready.step {
+        return Err("Songs for commercial use need ACE Music or ACE-Step. Open Models to download one.".into());
     }
     // Asking for ACE Music also applies its limits on length and lyrics.
-    let choice = best(&SongRequest { engine: "ace".into(), ..request.clone() }, "ace", ready, parent)?;
-    Ok(if asked == "ace" || parent.is_some() { choice } else { Choice { reason: "its licence allows commercial use".into(), ..choice } })
+    let engine = match asked {
+        "ace" | "step" => asked,
+        _ if ready.ace && (!ready.step || length(request) <= ace::MAX_TEXT) => "ace",
+        _ => "step",
+    };
+    let choice = best(&SongRequest { engine: engine.into(), ..request.clone() }, engine, ready, parent)?;
+    Ok(if asked == engine || parent.is_some() { choice } else { Choice { reason: "its licence allows commercial use".into(), ..choice } })
+}
+
+/// Characters of style and lyrics together.
+fn length(request: &SongRequest) -> usize {
+    request.style.chars().count().max(request.description.chars().count()) + request.lyrics.chars().count()
 }
 
 fn best(request: &SongRequest, default: &str, ready: Ready, parent: Option<Engine>) -> Result<Choice, String> {
@@ -115,16 +137,21 @@ fn best(request: &SongRequest, default: &str, ready: Ready, parent: Option<Engin
         return pick(engine, "a variation stays with the engine that made the song");
     }
     let asked = if request.engine.trim().is_empty() { default } else { request.engine.trim() };
-    let text = request.style.chars().count().max(request.description.chars().count()) + request.lyrics.chars().count();
+    let text = length(request);
     if request.cover_audio.is_some() {
-        return if asked == "ace" { Err("Remakes use YuE2. Choose Auto or YuE2 for this song.".into()) } else { pick(Engine::Yue2, "remakes use YuE2") };
+        return if asked == "ace" || asked == "step" { Err("Remakes use YuE2. Choose Auto or YuE2 for this song.".into()) } else { pick(Engine::Yue2, "remakes use YuE2") };
     }
     match asked {
         "ace" if text > ace::MAX_TEXT => return Err(format!("ACE Music reads at most {} characters of style and lyrics together; this song has {text}. Shorten the lyrics, or choose YuE2.", ace::MAX_TEXT)),
         "ace" => return pick(Engine::Ace, "your choice"),
+        "step" => return pick(Engine::Step, "your choice"),
         "yue2" if request.duration > YUE_SECONDS => return Err("YuE2 makes songs of up to 6 minutes. Choose a shorter length, or ACE Music.".into()),
         "yue2" => return pick(Engine::Yue2, "your choice"),
         _ => {}
+    }
+    // ACE-Step fills in where neither of the others can.
+    if ready.step && !ready.ace && (!ready.yue2 || request.duration > YUE_SECONDS) {
+        return pick(Engine::Step, if ready.yue2 { "songs over 6 minutes need it" } else { "it is the one downloaded" });
     }
     if !ready.ace {
         return if request.duration > YUE_SECONDS { Err("Songs over 6 minutes need ACE Music. Open Models to download it.".into()) } else { pick(Engine::Yue2, "ACE Music is not downloaded") };
@@ -149,7 +176,7 @@ fn best(request: &SongRequest, default: &str, ready: Ready, parent: Option<Engin
 mod tests {
     use super::*;
 
-    const BOTH: Ready = Ready { yue2: true, ace: true };
+    const BOTH: Ready = Ready { yue2: true, ace: true, step: false };
 
     fn request(json: serde_json::Value) -> SongRequest {
         let mut base = serde_json::json!({ "description": "a song" });
@@ -183,12 +210,26 @@ mod tests {
         assert!(choose(&request(json!({ "lyrics": long, "engine": "ace" })), "auto", BOTH, None, false).is_err());
         assert_eq!(auto(json!({ "duration": 480, "language": "Hindi" })), Engine::Ace);
         assert!(choose(&request(json!({ "duration": 480 })), "yue2", BOTH, None, false).is_err());
-        let only = |yue2, ace| choose(&request(json!({})), "auto", Ready { yue2, ace }, None, false).unwrap().engine;
+        let only = |yue2, ace| choose(&request(json!({})), "auto", Ready { yue2, ace, step: false }, None, false).unwrap().engine;
         assert_eq!((only(true, false), only(false, true)), (Engine::Yue2, Engine::Ace));
         assert_eq!(auto(json!({ "cover_audio": "/tmp/a.mp3" })), Engine::Yue2);
         assert!(choose(&request(json!({ "cover_audio": "/tmp/a.mp3", "engine": "ace" })), "auto", BOTH, None, false).is_err());
         assert_eq!(choose(&request(json!({ "engine": "yue2" })), "ace", BOTH, None, false).unwrap().engine, Engine::Yue2);
         assert_eq!(choose(&request(json!({})), "yue2", BOTH, Some(Engine::Ace), false).unwrap().engine, Engine::Ace);
+    }
+
+    #[test]
+    fn step_is_used_when_asked_or_needed() {
+        use serde_json::json;
+        let pick = |json, yue2, ace, commercial| choose(&request(json), "auto", Ready { yue2, ace, step: true }, None, commercial).unwrap().engine;
+        assert_eq!(pick(json!({ "engine": "step" }), true, true, false), Engine::Step);
+        assert_eq!(pick(json!({}), true, true, false), Engine::Ace);
+        assert_eq!(pick(json!({}), false, false, false), Engine::Step);
+        assert_eq!(pick(json!({}), true, false, false), Engine::Yue2);
+        assert_eq!(pick(json!({ "duration": 480 }), true, false, false), Engine::Step);
+        assert_eq!(pick(json!({ "language": "Hindi" }), true, false, true), Engine::Step);
+        assert_eq!(pick(json!({ "lyrics": "word ".repeat(1000) }), true, true, true), Engine::Step);
+        assert!(choose(&request(json!({ "cover_audio": "/tmp/a.mp3", "engine": "step" })), "auto", BOTH, None, false).is_err());
     }
 
     #[test]
@@ -202,7 +243,7 @@ mod tests {
         assert!(sell(json!({ "engine": "yue2" }), BOTH, None).is_err());
         assert!(sell(json!({}), BOTH, Some(Engine::Yue2)).is_err());
         assert!(sell(json!({ "cover_audio": "/tmp/a.mp3" }), BOTH, None).is_err());
-        assert!(sell(json!({}), Ready { yue2: true, ace: false }, None).is_err());
+        assert!(sell(json!({}), Ready { yue2: true, ace: false, step: false }, None).is_err());
         // Too long for ACE Music: refused, not handed to YuE2.
         assert!(sell(json!({ "lyrics": "word ".repeat(1000) }), BOTH, None).is_err());
         assert!(choose(&request(json!({})), "yue2", BOTH, None, true).is_err());

@@ -22,10 +22,12 @@ pub struct Settings {
     pub models_dir: String,
     /// Songs may be used to earn money, so only engines whose licence allows it.
     pub commercial: bool,
-    /// The engine songs use unless one is picked: "auto", "ace" or "yue2".
+    /// The engine songs use unless one is picked: "auto", "ace", "step" or "yue2".
     pub engine: String,
     /// Catalog id of the ACE Music precision the engine loads.
     pub ace_model: String,
+    /// Catalog id of the ACE-Step size the engine uses.
+    pub step_model: String,
     /// Catalog id of the YuE2 backbone the engine loads.
     pub backbone: String,
     pub llm_provider: LlmProvider,
@@ -66,6 +68,7 @@ impl Default for Settings {
             commercial: false,
             engine: "auto".into(),
             ace_model: crate::ace::best(crate::system::ace_runtime()).unwrap_or("ace-4bit").into(),
+            step_model: crate::step::best(ram, crate::system::gpu().vram_gb).into(),
             backbone: crate::catalog::recommended_backbone(ram, crate::system::gpu().vram_gb).into(),
             llm_provider: LlmProvider::Builtin,
             llm_model: crate::system::recommended_llm().into(),
@@ -129,5 +132,10 @@ impl Settings {
     /// The same for the ACE Music process.
     pub fn ace_fingerprint(&self) -> String {
         format!("{}|{}", self.ace_model, self.models_dir)
+    }
+
+    /// ACE-Step loads the size each song names, so only the folder counts.
+    pub fn step_fingerprint(&self) -> String {
+        self.models_dir.clone()
     }
 }

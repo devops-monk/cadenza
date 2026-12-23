@@ -192,7 +192,7 @@ function renderUse() {
   yue.disabled = commercial;
   yue.title = commercial ? "YuE2 is for personal use only" : "";
   $("#useHint").innerHTML = commercial
-    ? `Only uses models that let you sell or monetise songs. ACE Music allows this while you earn under $500,000 a year. <button class="link" data-url="https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE">Read its terms</button>`
+    ? `Only uses models that let you sell or monetise songs. ACE-Step always allows this; ACE Music while you earn under $500,000 a year. <button class="link" data-url="https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE">Read ACE Music's terms</button>`
     : "All models. Songs made with YuE2 can't be sold or monetised.";
   if (commercial && state.songEngine === "yue2") setSongEngine("auto");
   else refreshChoice();
@@ -211,12 +211,12 @@ $$("#useSeg button").forEach((b) =>
 function setSongEngine(engine) {
   state.songEngine = engine;
   $$("#engineSeg button").forEach((b) => b.classList.toggle("active", b.dataset.engine === engine));
-  $$(".yue-only").forEach((el) => (el.hidden = engine === "ace"));
+  $$(".yue-only").forEach((el) => (el.hidden = engine === "ace" || engine === "step"));
   const melody = $('#cot option[value="melody"]');
-  melody.hidden = melody.disabled = engine === "ace";
-  if (engine === "ace" && form.cot.value === "melody") form.cot.value = "full";
-  // YuE2 stops at 6 minutes, ACE Music at 10.
-  form.duration.max = engine === "yue2" || !(aceInstalled() || goesRemote()) ? 360 : 600;
+  melody.hidden = melody.disabled = engine === "ace" || engine === "step";
+  if (melody.disabled && form.cot.value === "melody") form.cot.value = "full";
+  // YuE2 stops at 6 minutes, the others at 10.
+  form.duration.max = engine === "yue2" || !(aceInstalled() || stepInstalled() || goesRemote()) ? 360 : 600;
   updateCounters();
   refreshChoice();
 }
@@ -236,6 +236,8 @@ function setPlace(place) {
 $$("#placeSeg button").forEach((b) => b.addEventListener("click", () => setPlace(b.dataset.place)));
 
 const aceInstalled = () => !!state.engine?.ace && state.engine.ace.state !== "no_models";
+const stepInstalled = () => !!state.engine?.step && state.engine.step.state !== "no_models";
+const ENGINE_NAMES = { ace: "ACE Music", step: "ACE-Step", yue2: "YuE2" };
 
 // Says which model the song would use, and why, as the form changes.
 let choiceTimer = null;
@@ -249,11 +251,15 @@ function refreshChoice() {
       hint.innerHTML = state.engine.ace.supported ? `Not downloaded yet. <button class="link" data-goto-models>Get it in Models →</button>` : "ACE Music does not run on this kind of computer.";
       return;
     }
+    if (state.songEngine === "step" && state.engine && !stepInstalled() && !goesRemote()) {
+      hint.innerHTML = state.engine.step.supported ? `Not downloaded yet. <button class="link" data-goto-models>Get it in Models →</button>` : "ACE-Step cannot be downloaded for this computer yet.";
+      return;
+    }
     try {
       const choice = await invoke("engine_choice", { request: readRequest() });
       // The other computer can answer late, after the form has moved on.
       if (turn !== choiceTurn) return;
-      const name = choice.engine === "ace" ? "ACE Music" : "YuE2";
+      const name = ENGINE_NAMES[choice.engine];
       hint.textContent = state.songEngine === "auto" ? `Will use ${name}: ${choice.reason}.` : "";
     } catch (error) {
       if (turn === choiceTurn) hint.textContent = String(error);
@@ -762,12 +768,13 @@ function openDrawer(id) {
 
 function engineOf(track) {
   const [family, size] = (track.backbone || "").split("-");
+  if (track.engine === "step") return `ACE-Step 1.5 ${(track.backbone || "").replace("step-", "").replace("xl", "XL").replace("-", " ")}`.trim();
   const name = track.engine === "ace" ? "ACE Music" : family ? "YuE2" : "";
   return name && size ? `${name} ${track.engine === "ace" ? size : size.toUpperCase()}` : name;
 }
 
 /** What the licence of the model lets people do with the song. */
-const useOf = (track) => (track.engine === "ace" ? "Commercial use allowed (under $500,000 a year)" : engineOf(track) ? "Personal use only" : "");
+const useOf = (track) => (track.engine === "step" ? "Commercial use allowed" : track.engine === "ace" ? "Commercial use allowed (under $500,000 a year)" : engineOf(track) ? "Personal use only" : "");
 
 function renderDrawerTab() {
   const t = state.drawerTrack;
@@ -1035,6 +1042,8 @@ function renderChecklist() {
       ? { done: true, text: `Music made on ${s.remote_name}` }
       : aceInstalled()
       ? { done: true, text: "Music model: ACE Music" }
+      : stepInstalled()
+      ? { done: true, text: "Music model: ACE-Step" }
       : { done: !!e.executable && installed(s.backbone) && installed("yue-vae") && (!s.use_companion || installed("yue-companion")), text: "A music model downloaded (ACE Music or YuE2)", hint: e.executable ? "" : "The YuE2 engine is not built: run scripts/build-engine.sh, or use ACE Music", goto: "models" },
     { done: llmReady, text: llmText, goto: "models" },
   ];
@@ -1049,7 +1058,7 @@ function renderChecklist() {
 
 // ------------------------------------------------------------------ engine
 
-const canSing = () => !!(state.settings?.remote_code && state.settings.use_remote) || !!state.engine && (["running", "starting", "stopped"].includes(state.engine.state) || aceInstalled());
+const canSing = () => !!(state.settings?.remote_code && state.settings.use_remote) || !!state.engine && (["running", "starting", "stopped"].includes(state.engine.state) || aceInstalled() || stepInstalled());
 
 const ENGINE_LABELS = {
   running: "Engine ready",
@@ -1062,20 +1071,20 @@ const ENGINE_LABELS = {
 async function refreshEngine() {
   state.engine = await invoke("engine_status");
   const pill = $("#enginePill");
-  const { state: yue, ace } = state.engine;
-  // The one that is busy speaks for both; else any that could start.
+  const { state: yue, ace, step } = state.engine;
+  // The one that is busy speaks for all; else any that could start.
   const order = ["running", "starting", "stopped"];
-  const best = order.find((s) => s === yue || s === ace.state) || yue;
-  const who = best === "stopped" || !order.includes(best) ? "" : ace.state === best ? "ACE Music" : "YuE2";
+  const best = order.find((s) => s === yue || s === ace.state || s === step.state) || yue;
+  const who = best === "stopped" || !order.includes(best) ? "" : ace.state === best ? "ACE Music" : step.state === best ? "ACE-Step" : "YuE2";
   pill.dataset.state = best;
   $(".label", pill).textContent = (ENGINE_LABELS[best] || best).replace("Engine", who || "Engine");
   const notice = $("#engineNotice");
-  if (state.engine.state === "no_engine" && ace.state === "no_models") {
+  if (state.engine.state === "no_engine" && ace.state === "no_models" && step.state === "no_models") {
     notice.hidden = false;
     notice.textContent = "The yue-server engine is not built yet. In the project folder run:\n  ./scripts/build-engine.sh\nor point Settings → yue-server path at an existing build.";
-  } else if (state.engine.message || ace.message) {
+  } else if (state.engine.message || ace.message || step.message) {
     notice.hidden = false;
-    notice.textContent = [["YuE2", state.engine.message], ["ACE Music", ace.message]].filter(([, m]) => m).map(([n, m]) => `${n} stopped:\n${m}`).join("\n\n");
+    notice.textContent = [["YuE2", state.engine.message], ["ACE Music", ace.message], ["ACE-Step", step.message]].filter(([, m]) => m).map(([n, m]) => `${n} stopped:\n${m}`).join("\n\n");
   } else notice.hidden = true;
   renderChecklist();
   setSongEngine(state.songEngine);
@@ -1108,7 +1117,7 @@ function modelRow(entry, { selectable, selected, recommended, largest }) {
     side = `<span class="small" style="color:var(--bad)">File not found</span><button class="icon-btn" data-dl-delete="${entry.id}" title="Remove from the list"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
   } else {
     // ACE sizes share files: what is here already is not a broken download.
-    const more = entry.kind === "ace" && entry.partial > 0;
+    const more = ["ace", "step"].includes(entry.kind) && entry.partial > 0;
     const resume = more ? `Get (${fmtBytes(Math.max(entry.bytes - entry.partial, 1))} more)` : entry.partial > 0 ? "Resume" : "Download";
     side = `${p && p.state === "error" ? `<span class="small" style="color:var(--bad)" title="${esc(p.error)}">Failed</span>` : ""}<button class="btn primary small" data-dl-start="${entry.id}" ${entry.blocked ? "disabled" : ""}>${resume}</button>${entry.custom ? `<button class="icon-btn" data-dl-delete="${entry.id}" title="Remove from the list"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>` : ""}`;
   }
@@ -1134,6 +1143,9 @@ function renderModels() {
   const by = (kinds) => c.entries.filter((e) => kinds.includes(e.kind));
   renderMachine();
   $("#modelsAce").innerHTML = by(["ace"]).map((e) => modelRow(e, { selectable: true, selected: e.id === s.ace_model, recommended: e.id === sys.recommended_ace, largest: e.id === sys.largest_ace })).join("");
+  const stepReady = !!state.engine?.step?.supported;
+  $("#stepSoon").hidden = stepReady || !state.engine;
+  $("#modelsStep").innerHTML = by(["step"]).map((e) => modelRow({ ...e, blocked: e.blocked || (!stepReady && !e.installed) }, { selectable: true, selected: e.id === s.step_model, recommended: e.id === sys.recommended_step })).join("");
   $("#modelsMusic").innerHTML = [
     ...by(["backbone"]).map((e) => modelRow(e, { selectable: true, selected: e.id === s.backbone, recommended: e.id === sys.recommended_backbone, largest: e.id === sys.largest_backbone })),
     ...by(["vae", "companion"]).map((e) => modelRow(e, { selectable: false })),
@@ -1217,7 +1229,7 @@ function renderNeeded() {
   const s = state.settings;
   const llm = state.llm || {};
   const yueReady = state.engine && ["running", "starting", "stopped"].includes(state.engine.state);
-  const ids = s.engine === "ace" ? [s.ace_model] : s.engine === "auto" && aceInstalled() && !yueReady ? [] : [s.backbone, "yue-vae", "yue-companion"];
+  const ids = s.engine === "ace" ? [s.ace_model] : s.engine === "step" ? [s.step_model] : s.engine === "auto" && (aceInstalled() || stepInstalled()) && !yueReady ? [] : [s.backbone, "yue-vae", "yue-companion"];
   if (!llm.ready) ids.push("llama-runtime", s.llm_model);
   if (s.remote_code && s.use_remote) ids.length = 0;
   const missing = ids.map((id) => c.entries.find((e) => e.id === id)).filter((e) => e && !e.installed);
@@ -1279,6 +1291,7 @@ $("#view-models").addEventListener("click", async (e) => {
       const next = { ...state.settings };
       if (entry.kind === "backbone") next.backbone = entry.id;
       else if (entry.kind === "ace") next.ace_model = entry.id;
+      else if (entry.kind === "step") next.step_model = entry.id;
       else {
         next.llm_model = entry.id;
         next.llm_provider = "builtin";
@@ -1304,6 +1317,7 @@ function fillSettings() {
   $("#llmModel").innerHTML = options("llm", s.llm_model);
   $("#backbone").innerHTML = options("backbone", s.backbone);
   $("#aceModel").innerHTML = options("ace", s.ace_model);
+  $("#stepModel").innerHTML = options("step", s.step_model);
   $("#engineDefault").value = s.engine;
   $("#ollamaUrl").value = s.ollama_url;
   $("#ollamaModel").value = s.ollama_model;
@@ -1359,7 +1373,7 @@ $$("[data-reveal]").forEach((b) =>
 $("#removeAllModels").addEventListener("click", async () => {
   if (!storage) return;
   const size = fmtBytes(storage.models_bytes + storage.runtime_bytes);
-  const message = `Remove all downloaded models, the llama.cpp runtime and the ACE Music tools (${size})?\n\nYour songs are kept. You can download models again from the Models page.`;
+  const message = `Remove all downloaded models, the llama.cpp runtime and the ACE tools (${size})?\n\nYour songs are kept. You can download models again from the Models page.`;
   const ok = T.dialog ? await T.dialog.ask(message, { title: "Remove all models", kind: "warning" }) : confirm(message);
   if (!ok) return;
   try {
@@ -1388,6 +1402,7 @@ function readSettings() {
     llm_model: $("#llmModel").value || state.settings.llm_model,
     engine: $("#engineDefault").value || state.settings.engine,
     ace_model: $("#aceModel").value || state.settings.ace_model,
+    step_model: $("#stepModel").value || state.settings.step_model,
     backbone: $("#backbone").value || state.settings.backbone,
     ollama_url: $("#ollamaUrl").value.trim(),
     ollama_model: $("#ollamaModel").value.trim(),
@@ -1479,7 +1494,7 @@ async function refreshComputers() {
   line.textContent = `${s.remote_name}: checking…`;
   try {
     const hello = await invoke("remote_status");
-    const models = [hello.ace, hello.yue2].filter(Boolean).join(", ") || "no music model downloaded there yet";
+    const models = [hello.ace, hello.step, hello.yue2].filter(Boolean).join(", ") || "no music model downloaded there yet";
     line.textContent = `Connected to ${hello.name} (${hello.hardware}): ${models}`;
     showError($("#remoteError"), "");
   } catch (e) {

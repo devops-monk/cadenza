@@ -80,6 +80,13 @@ impl Downloads {
                 } else {
                     crate::ace::install(|progress| this.emit(&app, progress), item.id, crate::system::ace_runtime(), &dirs.models, &dirs.runtime, &dirs.cache, &cancel).await
                 }
+            } else if item.kind == Kind::Step {
+                let _turn = this.ace.lock().await;
+                if cancel.load(Ordering::SeqCst) {
+                    Err(anyhow::anyhow!("cancelled"))
+                } else {
+                    crate::step::install(|progress| this.emit(&app, progress), &item, crate::catalog::step_program(), &dirs.models, &dirs.runtime, &cancel).await
+                }
             } else {
                 run(&this, &app, &item, &dirs.models, &dirs.runtime, &cancel).await
             };
@@ -111,6 +118,7 @@ pub fn installed(item: &Item, models_dir: &Path, runtime_dir: &Path) -> bool {
     match item.kind {
         Kind::LlmRuntime => crate::llm::find_llama_server(runtime_dir).is_some(),
         Kind::Ace => crate::ace::installed(item.id, models_dir, runtime_dir, crate::system::ace_runtime()),
+        Kind::Step => crate::step::installed(item.id, models_dir, runtime_dir),
         _ => {
             let path = destination(item, models_dir, runtime_dir);
             match std::fs::metadata(&path) {
@@ -270,6 +278,9 @@ pub fn delete(item: &Item, models_dir: &Path, runtime_dir: &Path) -> Result<()> 
     if item.kind == Kind::Ace {
         return crate::ace::delete(item.id, models_dir, crate::system::ace_runtime());
     }
+    if item.kind == Kind::Step {
+        return crate::step::delete(item.id, models_dir);
+    }
     let path = destination(item, models_dir, runtime_dir);
     for candidate in [path.clone(), path.with_file_name(format!("{}.part", item.filename))] {
         if candidate.exists() {
@@ -284,6 +295,9 @@ pub fn partial_bytes(item: &Item, models_dir: &Path, runtime_dir: &Path) -> u64 
     if item.kind == Kind::Ace {
         let held = crate::ace::held(item.id, models_dir, crate::system::ace_runtime());
         return held.min(item.bytes);
+    }
+    if item.kind == Kind::Step {
+        return crate::step::held(item.id, models_dir);
     }
     let path = destination(item, models_dir, runtime_dir);
     std::fs::metadata(path.with_file_name(format!("{}.part", item.filename))).map(|meta| meta.len()).unwrap_or(0)

@@ -39,6 +39,8 @@ pub enum Kind {
     LlmRuntime,
     /// ACE Music at one precision: many files, fetched by its own program.
     Ace,
+    /// ACE-Step 1.5 in one size: several files and a program of its own.
+    Step,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -313,6 +315,10 @@ fn built_in() -> Vec<Item> {
         ace("ace-mxfp8", "ACE Music V1 Flash · MXFP8", "8-bit precision in the memory of the light one, for RTX 50 cards."),
         ace("ace-8bit", "ACE Music V1 Flash · 8-bit (Balanced)", "Closer to the original model, a little slower."),
         ace("ace-16bit", "ACE Music V1 Flash · 16-bit (Full precision)", "The original weights, untouched. For strong graphics cards and Macs with memory to spare."),
+        step("step-light", "ACE-Step 1.5 · Light", "The small planner. For computers with little memory."),
+        step("step-standard", "ACE-Step 1.5 · Standard", "The largest planner with the quick renderer, the set its authors suggest."),
+        step("step-xl", "ACE-Step 1.5 · XL", "A renderer twice the size, for richer sound."),
+        step("step-xl-full", "ACE-Step 1.5 · XL full precision", "The XL set at its original precision. For a dedicated machine."),
     ]
 }
 
@@ -331,6 +337,30 @@ fn ace(id: &'static str, label: &'static str, note: &'static str) -> Item {
         custom: false,
         local: false,
     }
+}
+
+fn step(id: &'static str, label: &'static str, note: &'static str) -> Item {
+    Item {
+        id,
+        kind: Kind::Step,
+        label,
+        filename: "step",
+        url: String::new(),
+        bytes: crate::step::bytes(id),
+        sha256: None,
+        ram_gb: crate::step::ram_gb(id),
+        note,
+        license: "MIT",
+        custom: false,
+        local: false,
+    }
+}
+
+/// The program ACE-Step runs with, fetched with its first model and never
+/// part of Cadenza's installer. `None` until a build for this system is
+/// published at a fixed address with its checksum.
+pub fn step_program() -> Option<Item> {
+    None
 }
 
 /// ACE's own program, which comes along with the first ACE model.

@@ -35,6 +35,7 @@ pub struct EngineStatus {
     pub remix: bool,
     pub message: Option<String>,
     pub ace: crate::ace::Status,
+    pub step: crate::ace::Status,
 }
 
 pub struct Engine {
@@ -154,7 +155,7 @@ impl Engine {
         }
     }
 
-    pub fn status(&mut self, settings: &Settings, models_dir: &Path, executable: Option<PathBuf>, ace: crate::ace::Status) -> EngineStatus {
+    pub fn status(&mut self, settings: &Settings, models_dir: &Path, executable: Option<PathBuf>, ace: crate::ace::Status, step: crate::ace::Status) -> EngineStatus {
         let files = model_files(settings, models_dir);
         let running = self.running();
         let state = if running && self.starting {
@@ -181,6 +182,7 @@ impl Engine {
             remix,
             message: self.last_error.clone(),
             ace,
+            step,
         }
     }
 

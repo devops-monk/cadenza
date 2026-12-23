@@ -1,0 +1,133 @@
+# Builds acestep.cpp's `ace-server`, the program behind the optional ACE-Step
+# 1.5 models, and publishes it on its own. Cadenza's installers never contain
+# it: the app fetches it when someone downloads an ACE-Step model.
+#
+#   git tag step-engine-1 && git push origin step-engine-1
+#
+# Always a pre-release, so "latest release" stays the app itself. The app pins
+# each archive's size and SHA-256 (catalog.rs, step_program).
+
+name: ACE-Step program
+
+on:
+  push:
+    tags: ["step-engine-*"]
+
+permissions:
+  contents: write
+
+env:
+  COMMIT: dea01b490beb0a58dfd6d4b8d37bfb8392236176
+  VULKAN_VERSION: 1.4.313.2
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, platform: macos-arm64 }
+          - { os: windows-latest, platform: windows-x64 }
+          - { os: ubuntu-24.04, platform: linux-x64 }
+    steps:
+      - uses: seanmiddleditch/gha-setup-ninja@v5
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libvulkan-dev glslc spirv-headers cmake
+
+      - name: Vulkan SDK (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = "$env:RUNNER_TEMP\VulkanSDK-Installer.exe"
+          curl.exe -fsSL -o $installer "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+          & $installer --accept-licenses --default-answer --confirm-command install
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\$env:VULKAN_VERSION\Bin"
+
+      - name: Source
+        shell: bash
+        run: |
+          git clone --filter=blob:none https://github.com/ServeurpersoCom/acestep.cpp.git s
+          git -C s checkout --quiet "$COMMIT"
+          git -C s submodule update --init --recursive --depth 1
+
+      - name: Build (macOS / Linux)
+        if: runner.os != 'Windows'
+        working-directory: s
+        run: |
+          flags=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DGGML_NATIVE=OFF)
+          if [ "$RUNNER_OS" = macOS ]; then
+            flags+=(-DCMAKE_INSTALL_RPATH=@executable_path -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0)
+          else
+            flags+=('-DCMAKE_INSTALL_RPATH=$ORIGIN' -DGGML_VULKAN=ON)
+          fi
+          cmake -S . -B build "${flags[@]}"
+          cmake --build build --target ace-server -j "$(getconf _NPROCESSORS_ONLN)"
+          mkdir ../out
+          cp build/ace-server ../out/
+          find build \( -name 'lib*.dylib' -o -name 'lib*.so*' \) -exec cp -a {} ../out/ \;
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: s
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          cmd.exe /d /s /c "`"$vcvars`" >nul && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_VULKAN=ON && cmake --build build --target ace-server"
+          if ($LASTEXITCODE -ne 0) { throw 'acestep.cpp build failed.' }
+          $out = New-Item -ItemType Directory -Force ..\out
+          Copy-Item build\ace-server.exe $out
+          Get-ChildItem build -Recurse -Filter *.dll -File | Copy-Item -Destination $out -Force
+          # The Visual C++ runtime travels along, as its terms allow.
+          $redist = Get-ChildItem "$vs\VC\Redist\MSVC" -Directory | Where-Object Name -match '^\d' | Sort-Object { [version]$_.Name } | Select-Object -Last 1
+          Get-ChildItem "$($redist.FullName)\x64" -Directory | Where-Object Name -match 'CRT$|OpenMP$' |
+            ForEach-Object { Get-ChildItem $_.FullName -Filter *.dll } | Copy-Item -Destination $out -Force
+
+      - name: Check and pack
+        shell: bash
+        run: |
+          cp s/LICENSE out/LICENSE-acestep.cpp.txt
+          cp s/ggml/LICENSE out/LICENSE-ggml.txt
+          echo "$COMMIT" > out/runtime.commit
+          ls -la out
+          # It must start from a folder of its own, away from the build.
+          mv out packed && rm -rf s/build
+          ./packed/ace-server --help 2>&1 | tee help.txt || true
+          grep -q -- --models help.txt
+          mkdir dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            (cd packed && 7z a -tzip ../dist/ace-step-${{ matrix.platform }}.zip .)
+          else
+            tar -czf dist/ace-step-${{ matrix.platform }}.tar.gz -C packed .
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ace-step-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish as a pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          cat > notes.md <<EOF
+          Not the Cadenza app. This is a helper program that Cadenza downloads by itself when you add an optional ACE-Step 1.5 model.
+
+          Built from [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) (MIT) at commit $COMMIT. Model weights are not included.
+          EOF
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "ACE-Step program ($GITHUB_REF_NAME)" --notes-file notes.md --prerelease --latest=false

@@ -13,6 +13,7 @@ mod llm;
 mod remote;
 mod settings;
 mod songwriter;
+mod step;
 mod styles;
 mod system;
 
@@ -34,6 +35,8 @@ pub struct AppState {
     pub engine: Mutex<engine::Engine>,
     pub ace: Mutex<engine::Engine>,
     pub ace_client: ace::Client,
+    pub step: Mutex<engine::Engine>,
+    pub step_client: step::Client,
     pub llm: Mutex<llm::LlmRuntime>,
     pub library: Mutex<library::Library>,
     pub downloads: Arc<downloads::Downloads>,
@@ -92,6 +95,9 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
     }
     if previous.ace_fingerprint() != settings.ace_fingerprint() {
         state.ace.lock().unwrap().stop();
+    }
+    if previous.step_fingerprint() != settings.step_fingerprint() {
+        state.step.lock().unwrap().stop();
     }
     let _ = app.emit("engine", ());
     Ok(settings)
@@ -152,6 +158,7 @@ fn problem_of(item: &Item, (ram, vram): (f64, f64)) -> (bool, Option<String>) {
     match item.kind {
         catalog::Kind::Ace if !ace::supported() => (true, Some("ACE Music does not run on this kind of computer".into())),
         catalog::Kind::Ace => ace::problem(item.id, system::ace_runtime()).map_or((false, None), |(blocked, text)| (blocked, Some(text))),
+        catalog::Kind::Step => (false, short(item.ram_gb as f64, "memory", ram)),
         catalog::Kind::Backbone if vram > 0.0 => (false, short(size + 3.0, "graphics memory", vram)),
         catalog::Kind::Backbone | catalog::Kind::Llm => (false, short(item.ram_gb as f64, "memory", ram)),
         _ => (false, None),
@@ -172,7 +179,7 @@ fn catalog(state: State<AppState>) -> CatalogView {
             installed: downloads::installed(&item, &models_dir, &runtime_dir),
             downloading: state.downloads.is_active(item.id),
             partial: downloads::partial_bytes(&item, &models_dir, &runtime_dir),
-            selected: item.id == settings.backbone || item.id == settings.llm_model || item.id == settings.ace_model,
+            selected: item.id == settings.backbone || item.id == settings.llm_model || item.id == settings.ace_model || item.id == settings.step_model,
             problem,
             blocked,
             item,
@@ -186,6 +193,9 @@ fn download_start(app: AppHandle, state: State<AppState>, id: String) -> Command
     let item = catalog::find(&id).ok_or("unknown model")?;
     if let (true, Some(problem)) = problem_of(&item, (0.0, 0.0)) {
         return Err(format!("{}: {problem}.", item.label));
+    }
+    if item.kind == catalog::Kind::Step && catalog::step_program().is_none() && step::program(&state.runtime_dir()).is_none() {
+        return Err("ACE-Step cannot be downloaded for this computer yet.".into());
     }
     if item.local {
         return Err(format!("{} is a file of yours that is no longer at {}.", item.label, item.filename));
@@ -232,6 +242,12 @@ fn model_delete(app: AppHandle, state: State<AppState>, id: String) -> CommandRe
             return Err("Cancel its download first.".into());
         }
         state.ace.lock().unwrap().stop();
+    }
+    if item.kind == catalog::Kind::Step {
+        if state.downloads.is_active(&id) {
+            return Err("Cancel its download first.".into());
+        }
+        state.step.lock().unwrap().stop();
     }
     if id == settings.llm_model || id == "llama-runtime" {
         state.llm.lock().unwrap().stop();
@@ -284,7 +300,7 @@ fn storage_info(state: State<AppState>) -> StorageInfo {
     let models_dir = state.models_dir();
     let mut models_bytes = 0;
     let mut models_count = 0;
-    for item in catalog::items().iter().filter(|item| !item.local && !matches!(item.kind, catalog::Kind::LlmRuntime | catalog::Kind::Ace)) {
+    for item in catalog::items().iter().filter(|item| !item.local && !matches!(item.kind, catalog::Kind::LlmRuntime | catalog::Kind::Ace | catalog::Kind::Step)) {
         let path = models_dir.join(item.filename);
         let size = dir_size(&path) + dir_size(&path.with_file_name(format!("{}.part", item.filename)));
         if size > 0 {
@@ -292,11 +308,13 @@ fn storage_info(state: State<AppState>) -> StorageInfo {
             models_count += 1;
         }
     }
-    // The ACE sizes share one folder.
-    let ace_bytes = dir_size(&ace::models_root(&models_dir));
-    if ace_bytes > 0 {
-        models_bytes += ace_bytes;
-        models_count += 1;
+    // The sizes of each of these share one folder.
+    for shared in [ace::models_root(&models_dir), step::root(&models_dir)] {
+        let size = dir_size(&shared);
+        if size > 0 {
+            models_bytes += size;
+            models_count += 1;
+        }
     }
     let library = state.library.lock().unwrap();
     StorageInfo {
@@ -321,6 +339,7 @@ fn remove_all_models(app: AppHandle, state: State<AppState>) -> CommandResult<u6
     }
     state.engine.lock().unwrap().stop();
     state.ace.lock().unwrap().stop();
+    state.step.lock().unwrap().stop();
     state.llm.lock().unwrap().stop();
     let before = storage_info(state.clone());
     let (models_dir, runtime_dir) = (state.models_dir(), state.runtime_dir());
@@ -328,6 +347,7 @@ fn remove_all_models(app: AppHandle, state: State<AppState>) -> CommandResult<u6
         downloads::delete(&item, &models_dir, &runtime_dir).map_err(err)?;
     }
     ace::delete_runtime(&runtime_dir, &state.cache_dir).map_err(err)?;
+    step::delete_runtime(&runtime_dir).map_err(err)?;
     let after = storage_info(state);
     let _ = app.emit("engine", ());
     Ok((before.models_bytes + before.runtime_bytes).saturating_sub(after.models_bytes + after.runtime_bytes))
@@ -354,18 +374,39 @@ fn engine_status(state: State<AppState>) -> engine::EngineStatus {
         };
         ace::Status { supported, state, model: settings.ace_model.clone(), message: engine.last_error.clone() }
     };
-    state.engine.lock().unwrap().status(&settings, &state.models_dir(), executable, ace)
+    let step = {
+        let ready = step::installed(&settings.step_model, &state.models_dir(), &state.runtime_dir());
+        let supported = catalog::step_program().is_some() || step::program(&state.runtime_dir()).is_some();
+        let mut engine = state.step.lock().unwrap();
+        let state = match (engine.running(), engine.starting()) {
+            (true, true) => "starting",
+            (true, false) => "running",
+            _ if ready => "stopped",
+            _ => "no_models",
+        };
+        ace::Status { supported, state, model: settings.step_model.clone(), message: engine.last_error.clone() }
+    };
+    state.engine.lock().unwrap().status(&settings, &state.models_dir(), executable, ace, step)
 }
 
 #[tauri::command]
 async fn engine_start(app: AppHandle) -> CommandResult<()> {
     let ready = jobs::ready(&app);
-    let wants_ace = match app.state::<AppState>().settings().engine.as_str() {
-        "ace" => true,
-        "yue2" => false,
-        _ => ready.ace && !ready.yue2,
+    let engine = match app.state::<AppState>().settings().engine.as_str() {
+        "ace" => choose::Engine::Ace,
+        "step" => choose::Engine::Step,
+        "yue2" => choose::Engine::Yue2,
+        _ if ready.yue2 => choose::Engine::Yue2,
+        _ if ready.ace => choose::Engine::Ace,
+        _ if ready.step => choose::Engine::Step,
+        _ => choose::Engine::Yue2,
     };
-    if wants_ace { jobs::ensure_ace(&app).await } else { jobs::ensure_engine(&app).await }.map_err(|e| format!("{e:#}"))
+    match engine {
+        choose::Engine::Ace => jobs::ensure_ace(&app).await,
+        choose::Engine::Step => jobs::ensure_step(&app).await,
+        choose::Engine::Yue2 => jobs::ensure_engine(&app).await,
+    }
+    .map_err(|e| format!("{e:#}"))
 }
 
 /// The engine a request would use, for the hint under the switch.
@@ -382,12 +423,19 @@ async fn engine_choice(app: AppHandle, request: jobs::SongRequest) -> CommandRes
 fn engine_stop(app: AppHandle, state: State<AppState>) {
     state.engine.lock().unwrap().stop();
     state.ace.lock().unwrap().stop();
+    state.step.lock().unwrap().stop();
     state.llm.lock().unwrap().stop();
     let _ = app.emit("engine", ());
 }
 
 #[tauri::command]
 fn engine_log(state: State<AppState>) -> Vec<String> {
+    {
+        let mut step = state.step.lock().unwrap();
+        if step.running() || step.last_error.is_some() {
+            return step.log_tail(200);
+        }
+    }
     let mut ace = state.ace.lock().unwrap();
     if ace.running() || state.engine.lock().unwrap().log_tail(1).is_empty() {
         return ace.log_tail(200);
@@ -432,6 +480,7 @@ impl remote::Studio for LocalStudio {
             name: computer_name(),
             hardware: if gpu.name.is_empty() { format!("{:.0} GB memory", system::ram_gb()) } else { gpu.name.clone() },
             ace: ready.ace.then(|| label(&settings.ace_model)).flatten(),
+            step: ready.step.then(|| label(&settings.step_model)).flatten(),
             yue2: ready.yue2.then(|| label(&settings.backbone)).flatten(),
         }
     }
@@ -558,9 +607,11 @@ async fn start_song(app: AppHandle, request: jobs::SongRequest) -> CommandResult
         (state.settings(), state.resource_dir.clone(), state.models_dir())
     };
     let choice = jobs::choose(&app, &request)?;
-    if choice.engine == choose::Engine::Ace {
-        if !jobs::ready(&app).ace {
-            let label = catalog::find(&settings.ace_model).map(|item| item.label).unwrap_or("ACE Music");
+    if choice.engine != choose::Engine::Yue2 {
+        let ready = jobs::ready(&app);
+        let (here, model) = if choice.engine == choose::Engine::Ace { (ready.ace, &settings.ace_model) } else { (ready.step, &settings.step_model) };
+        if !here {
+            let label = catalog::find(model).map(|item| item.label).unwrap_or(choice.engine.name());
             return Err(format!("{label} is not downloaded yet. Open Models to get it, or choose YuE2."));
         }
         if jobs::needs_writer(&request) && jobs::resolve_llm(&app, &settings).await.is_none() {
@@ -652,7 +703,8 @@ async fn download_required(app: AppHandle, remake: Option<String>) -> CommandRes
     let ready = jobs::ready(&app);
     let mut ids = match settings.engine.as_str() {
         "ace" => vec![settings.ace_model.clone()],
-        "auto" if ready.ace => Vec::new(),
+        "step" => vec![settings.step_model.clone()],
+        "auto" if ready.ace || ready.step => Vec::new(),
         _ => vec![settings.backbone.clone(), "yue-vae".into(), "yue-companion".into()],
     };
     if let Some(mode) = &remake {
@@ -779,6 +831,8 @@ pub fn run() {
                 engine: Mutex::new(engine::Engine::default()),
                 ace: Mutex::new(engine::Engine::with_goodbye(ace::request_shutdown)),
                 ace_client: ace::Client::default(),
+                step: Mutex::new(engine::Engine::default()),
+                step_client: step::Client::default(),
                 cache_dir: app.path().app_cache_dir()?,
                 llm: Mutex::new(llm::LlmRuntime::default()),
                 library: Mutex::new(library),
@@ -813,6 +867,7 @@ pub fn run() {
                 let state = app.state::<AppState>();
                 state.engine.lock().unwrap().stop();
                 state.ace.lock().unwrap().stop();
+                state.step.lock().unwrap().stop();
                 state.llm.lock().unwrap().stop();
             }
         });

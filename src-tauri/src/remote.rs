@@ -36,6 +36,9 @@ pub struct Hello {
     pub name: String,
     pub hardware: String,
     pub ace: Option<String>,
+    /// Missing from computers with an older Cadenza.
+    #[serde(default)]
+    pub step: Option<String>,
     pub yue2: Option<String>,
 }
 
@@ -372,7 +375,7 @@ mod tests {
 
     impl Studio for Fake {
         fn hello(&self) -> Hello {
-            Hello { service: "cadenza".into(), version: "0".into(), name: "Studio PC".into(), hardware: "RTX 4090".into(), ace: Some("16-bit".into()), yue2: None }
+            Hello { service: "cadenza".into(), version: "0".into(), name: "Studio PC".into(), hardware: "RTX 4090".into(), ace: Some("16-bit".into()), step: None, yue2: None }
         }
         fn choose(&self, _: &SongRequest) -> Result<Choice, String> {
             Ok(Choice { engine: Engine::Ace, reason: "for this language".into() })

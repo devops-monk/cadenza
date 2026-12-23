@@ -114,6 +114,8 @@ scripts/make-icon.py    renders assets/icon.png
   [ACE Music v1 Flash Community License Agreement](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE),
   Copyright © 2026 TimeDomain, Inc. All Rights Reserved. Its program is Apache-2.0. Offering an app or service built mainly
   for music generation to others needs a separate licence from TimeDomain.
+- **[ACE-Step 1.5](https://github.com/ace-step/ACE-Step-1.5)** (optional download): MIT, by ACE Studio and StepFun. It runs with
+  [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) (MIT); GGUF files by Serveurperso.
 - **YuE2 weights are CC BY-NC 4.0.** Music made with them is for **non-commercial use only**.
 - Choose **Commercial use** on the Create screen and Cadenza only uses models whose licence allows it.
 - Engine: [yue2.cpp](https://github.com/ServeurpersoCom/yue2.cpp) by ServeurpersoCom, from the fork pinned by

@@ -96,7 +96,7 @@ pub struct SongRequest {
     /// Variations: the track whose composition is re-rendered.
     #[serde(default)]
     pub parent_id: Option<String>,
-    /// "auto", "ace", "yue2", or "" for the one in Settings.
+    /// "auto", "ace", "step", "yue2", or "" for the one in Settings.
     #[serde(default)]
     pub engine: String,
     /// For commercial use; without it, what Settings says.
@@ -384,28 +384,47 @@ pub fn ready(app: &AppHandle) -> Ready {
     Ready {
         yue2: crate::engine::locate_executable(&settings, state.resource_dir.clone()).is_some() && crate::engine::model_files(&settings, &models).is_ok(),
         ace: crate::ace::supported() && crate::ace::installed(&settings.ace_model, &models, &state.runtime_dir(), crate::system::ace_runtime()),
+        step: crate::step::installed(&settings.step_model, &models, &state.runtime_dir()),
     }
 }
 
 /// The engine for a request, or why the asked one cannot make it.
 pub fn choose(app: &AppHandle, request: &SongRequest) -> std::result::Result<Choice, String> {
     let state = app.state::<AppState>();
-    let parent = parent_of(app, request).map(|track| if track.engine == "ace" { Engine::Ace } else { Engine::Yue2 });
+    let parent = parent_of(app, request).map(|track| Engine::of_track(&track.engine));
     let settings = state.settings();
     choose::choose(request, &settings.engine, ready(app), parent, request.commercial.unwrap_or(settings.commercial))
 }
 
-/// Loads ACE Music, after making room: the two engines never share memory.
+/// Loads ACE Music, after making room: the engines never share memory.
 pub async fn ensure_ace(app: &AppHandle) -> Result<()> {
     let state = app.state::<AppState>();
     let settings = state.settings();
     state.engine.lock().unwrap().stop();
+    state.step.lock().unwrap().stop();
     let command = crate::ace::serve(&settings.ace_model, crate::system::ace_runtime(), &state.models_dir(), &state.runtime_dir(), &state.cache_dir)?;
     let wait = state.ace.lock().unwrap().launch(app, command, settings.ace_fingerprint())?;
     let _ = app.emit("engine", ());
     if wait {
         let result = state.ace_client.wait_ready(Duration::from_secs(900), || app.state::<AppState>().ace.lock().unwrap().running()).await;
         settle(app, &state.ace, &result);
+        result?;
+    }
+    Ok(())
+}
+
+/// Starts ACE-Step, which loads its models with the first song.
+pub async fn ensure_step(app: &AppHandle) -> Result<()> {
+    let state = app.state::<AppState>();
+    let settings = state.settings();
+    state.engine.lock().unwrap().stop();
+    state.ace.lock().unwrap().stop();
+    let command = crate::step::serve(&state.models_dir(), &state.runtime_dir())?;
+    let wait = state.step.lock().unwrap().launch(app, command, settings.step_fingerprint())?;
+    let _ = app.emit("engine", ());
+    if wait {
+        let result = state.step_client.wait_ready(Duration::from_secs(120), || app.state::<AppState>().step.lock().unwrap().running()).await;
+        settle(app, &state.step, &result);
         result?;
     }
     Ok(())
@@ -430,6 +449,7 @@ fn settle(app: &AppHandle, engine: &std::sync::Mutex<crate::engine::Engine>, res
 pub async fn ensure_engine(app: &AppHandle) -> Result<()> {
     let state = app.state::<AppState>();
     state.ace.lock().unwrap().stop();
+    state.step.lock().unwrap().stop();
     let settings = state.settings();
     let executable = crate::engine::locate_executable(&settings, state.resource_dir.clone())
         .context("the yue-server engine is not built yet: run scripts/build-engine.sh, or set its path in Settings")?;
@@ -469,6 +489,16 @@ async fn run(app: &AppHandle, id: &str, request: SongRequest, cancel: &AtomicBoo
             body["seed"] = json!(request.seed.unwrap_or_else(random_seed));
             let request = SongRequest { instrumental: parent.instrumental, ..request.clone() };
             return sing_ace(app, id, &settings, body, &written, &request, "variation", Some(parent.id.clone()), cancel).await;
+        }
+        if parent.engine == "step" {
+            let mut body = parent.replay.clone();
+            if !body.is_object() {
+                bail!("this track has no stored composition to re-render");
+            }
+            body["seed"] = json!(request.seed.unwrap_or_else(random_seed));
+            let written = Written { title: parent.title.clone(), style: parent.style.clone(), lyrics: parent.lyrics.clone() };
+            let request = SongRequest { instrumental: parent.instrumental, ..request.clone() };
+            return sing_step(app, id, &settings, body, &written, &request, "variation", Some(parent.id.clone()), cancel).await;
         }
         if parent.replay.is_null() {
             bail!("this track has no stored composition to re-render");
@@ -548,6 +578,19 @@ async fn run(app: &AppHandle, id: &str, request: SongRequest, cancel: &AtomicBoo
             body["sampling"] = json!({ "music": { "temperature": temperature.clamp(0.1, 2.0) } });
         }
         return sing_ace(app, id, &settings, body, &written, &request, "song", None, cancel).await;
+    }
+    if choice.engine == Engine::Step {
+        let mut body = json!({
+            "caption": written.style,
+            "lyrics": if request.instrumental { "[Instrumental]" } else { written.lyrics.as_str() },
+            "duration": request.duration.clamp(10.0, crate::step::MAX_SECONDS),
+            "vocal_language": if request.instrumental { "" } else { crate::step::language(&request.language) },
+            "seed": request.seed.unwrap_or_else(random_seed),
+        });
+        if let Some(temperature) = request.temperature {
+            body["lm_temperature"] = json!(temperature.clamp(0.1, 2.0));
+        }
+        return sing_step(app, id, &settings, body, &written, &request, "song", None, cancel).await;
     }
     stage(app, id, "Starting the music engine", "Loading YuE2 into memory");
     cancellable(cancel, ensure_engine(app)).await?;
@@ -629,6 +672,63 @@ async fn run(app: &AppHandle, id: &str, request: SongRequest, cancel: &AtomicBoo
     }
     let kind = request.kind();
     sing(app, id, &settings, body, &written, &request, kind, None, cancel).await
+}
+
+/// Makes the song with ACE-Step. Each variation of a new song is planned anew;
+/// one of an existing song keeps its composition and is rendered again.
+#[allow(clippy::too_many_arguments)]
+async fn sing_step(app: &AppHandle, id: &str, settings: &Settings, mut body: Value, written: &Written, request: &SongRequest, kind: &str, parent_id: Option<String>, cancel: &AtomicBool) -> Result<Vec<String>> {
+    let state = app.state::<AppState>();
+    update(app, id, |job| job.engine = Engine::Step.name().into());
+    stage(app, id, "Starting ACE-Step", "");
+    cancellable(cancel, ensure_step(app)).await?;
+    body["output_format"] = json!(settings.output_format);
+    body["mp3_bitrate"] = json!(settings.mp3_bitrate);
+    let count = request.variations.clamp(1, 4);
+    let first_seed = body["seed"].as_i64().unwrap_or_else(random_seed);
+    let mut ids = Vec::new();
+    for index in 0..count {
+        let which = if count > 1 { format!("Song {} of {count}", index + 1) } else { String::new() };
+        let seed = first_seed + index as i64;
+        body["seed"] = json!(seed);
+        let song = state.step_client.sing(&settings.step_model, &body, || cancel.load(Ordering::SeqCst), |now| {
+            if !cancel.load(Ordering::SeqCst) {
+                stage(app, id, now, &which);
+            }
+        });
+        let Some(song) = song.await? else { bail!("cancelled") };
+        let track_id = uuid::Uuid::new_v4().to_string();
+        let title = if count > 1 { format!("{} ({})", written.title, index + 1) } else { written.title.clone() };
+        let file = format!("{}-{}.{}", &track_id[..8], library::safe_name(&title), library::extension(song.format));
+        let mut library = state.library.lock().unwrap();
+        std::fs::write(library.dir.join(&file), &song.audio)?;
+        library.add(Track {
+            id: track_id.clone(),
+            title,
+            kind: kind.into(),
+            description: request.description.clone(),
+            style: written.style.clone(),
+            lyrics: written.lyrics.clone(),
+            abc: String::new(),
+            instrumental: request.instrumental,
+            created_at: chrono::Local::now().to_rfc3339(),
+            file,
+            format: song.format.into(),
+            duration: song.plan["duration"].as_f64().unwrap_or(request.duration as f64),
+            favorite: false,
+            cover: false,
+            lm_seed: None,
+            seed: Some(seed),
+            parent_id: parent_id.clone(),
+            engine: "step".into(),
+            backbone: settings.step_model.clone(),
+            replay: song.plan,
+        })?;
+        drop(library);
+        let _ = app.emit("library", ());
+        ids.push(track_id);
+    }
+    Ok(ids)
 }
 
 /// Makes the song with ACE Music, once per variation with the next seed.
