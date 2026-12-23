@@ -387,4 +387,19 @@ mod tests {
         let _ = server.wait();
         result.unwrap();
     }
+
+    /// The real download of the program, unpacked and started. The models are
+    /// taken from CADENZA_STEP, so only the program is fetched.
+    #[tokio::test]
+    #[ignore = "downloads the ACE-Step program"]
+    async fn downloads_its_program() {
+        let runtime = std::env::temp_dir().join(format!("cadenza step {}", uuid::Uuid::new_v4()));
+        let models = PathBuf::from(std::env::var("CADENZA_STEP").unwrap()).join("models");
+        let item = crate::catalog::find("step-standard").unwrap();
+        install(|_| {}, &item, crate::catalog::step_program(), &models, &runtime, &AtomicBool::new(false)).await.unwrap();
+        assert!(installed("step-standard", &models, &runtime));
+        let help = Command::new(program(&runtime).unwrap()).arg("--help").output().unwrap();
+        assert!(String::from_utf8_lossy(&[help.stdout, help.stderr].concat()).contains("--models"));
+        std::fs::remove_dir_all(runtime).unwrap();
+    }
 }

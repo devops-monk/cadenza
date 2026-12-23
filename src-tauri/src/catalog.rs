@@ -357,10 +357,31 @@ fn step(id: &'static str, label: &'static str, note: &'static str) -> Item {
 }
 
 /// The program ACE-Step runs with, fetched with its first model and never
-/// part of Cadenza's installer. `None` until a build for this system is
-/// published at a fixed address with its checksum.
+/// part of Cadenza's installer. `.github/workflows/step-engine.yml` builds it.
 pub fn step_program() -> Option<Item> {
-    None
+    let (asset, bytes, sha256) = if cfg!(all(windows, target_arch = "x86_64")) {
+        ("ace-step-windows-x64.zip", 14_018_802, "4a080b410cb9b0f15cb6be19e03cf2aa249e74e7355e07add7b0c920867eb92d")
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        ("ace-step-macos-arm64.tar.gz", 2_824_786, "44ee70f5c0baac6ca1ca4a7947353285a55180fa5d303129c8001e11c81d6675")
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        ("ace-step-linux-x64.tar.gz", 11_997_144, "8be492a89d1b2e13d92a4ae48bd6241225d15a071d7020254464373fb7bf3663")
+    } else {
+        return None;
+    };
+    Some(Item {
+        id: "step-program",
+        kind: Kind::LlmRuntime,
+        label: "ACE-Step program",
+        filename: asset,
+        url: format!("https://github.com/devops-monk/cadenza/releases/download/step-engine-1/{asset}"),
+        bytes,
+        sha256: Some(sha256),
+        ram_gb: 0,
+        note: "",
+        license: "MIT",
+        custom: false,
+        local: false,
+    })
 }
 
 /// ACE's own program, which comes along with the first ACE model.
