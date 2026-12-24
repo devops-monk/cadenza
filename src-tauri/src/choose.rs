@@ -131,8 +131,8 @@ fn allowed(request: &SongRequest, default: &str, ready: Ready, parent: Option<En
     // Asking for ACE Music also applies its limits on length and lyrics.
     let engine = match asked {
         "ace" | "step" => asked,
-        _ if ready.ace && (!ready.step || length(request) <= ace::MAX_TEXT) => "ace",
-        _ => "step",
+        _ if ready.step => "step",
+        _ => "ace",
     };
     let choice = best(&SongRequest { engine: engine.into(), ..request.clone() }, engine, ready, parent)?;
     Ok(if asked == engine || parent.is_some() { choice } else { Choice { reason: "its licence allows commercial use".into(), ..choice } })
@@ -161,18 +161,16 @@ fn best(request: &SongRequest, default: &str, ready: Ready, parent: Option<Engin
         "yue2" => return pick(Engine::Yue2, "your choice"),
         _ => {}
     }
+    // ACE-Step comes first in every language: several times faster than the
+    // others, up to 10 minutes long, and free to use for any purpose.
+    if ready.step {
+        return pick(Engine::Step, "the fastest model you have");
+    }
     // Lyrics that YuE2 has no time for go to a model that has.
     if request.duration <= YUE_SECONDS && !request.instrumental && songwriter::singing_time(&request.lyrics) > YUE_SECONDS {
         if ready.ace && text <= ace::MAX_TEXT {
             return pick(Engine::Ace, "these lyrics need more than 6 minutes");
         }
-        if ready.step {
-            return pick(Engine::Step, "these lyrics need more than 6 minutes");
-        }
-    }
-    // ACE-Step fills in where neither of the others can.
-    if ready.step && !ready.ace && (!ready.yue2 || request.duration > YUE_SECONDS) {
-        return pick(Engine::Step, if ready.yue2 { "songs over 6 minutes need it" } else { "it is the one downloaded" });
     }
     if !ready.ace {
         return if request.duration > YUE_SECONDS { Err("Songs over 6 minutes need ACE Music. Open Models to download it.".into()) } else { pick(Engine::Yue2, "ACE Music is not downloaded") };
@@ -240,13 +238,19 @@ mod tests {
     }
 
     #[test]
-    fn step_is_used_when_asked_or_needed() {
+    fn step_comes_first_when_it_is_here() {
         use serde_json::json;
         let pick = |json, yue2, ace, commercial| choose(&request(json), "auto", Ready { yue2, ace, step: true }, None, commercial).unwrap().engine;
         assert_eq!(pick(json!({ "engine": "step" }), true, true, false), Engine::Step);
-        assert_eq!(pick(json!({}), true, true, false), Engine::Ace);
+        for song in [json!({}), json!({ "language": "Hindi" }), json!({ "language": "Punjabi" }), json!({ "lyrics": "word ".repeat(1000) })] {
+            assert_eq!(pick(song.clone(), true, true, false), Engine::Step);
+            assert_eq!(pick(song, true, true, true), Engine::Step);
+        }
         assert_eq!(pick(json!({}), false, false, false), Engine::Step);
-        assert_eq!(pick(json!({}), true, false, false), Engine::Yue2);
+        // Asking for another one, and remakes, still work.
+        assert_eq!(pick(json!({ "engine": "ace" }), true, true, true), Engine::Ace);
+        assert_eq!(pick(json!({ "engine": "yue2" }), true, true, false), Engine::Yue2);
+        assert_eq!(pick(json!({ "cover_audio": "/tmp/a.mp3" }), true, true, false), Engine::Yue2);
         assert_eq!(pick(json!({ "duration": 480 }), true, false, false), Engine::Step);
         assert_eq!(pick(json!({ "language": "Hindi" }), true, false, true), Engine::Step);
         assert_eq!(pick(json!({ "lyrics": "word ".repeat(1000) }), true, true, true), Engine::Step);

@@ -396,9 +396,9 @@ async fn engine_start(app: AppHandle) -> CommandResult<()> {
         "ace" => choose::Engine::Ace,
         "step" => choose::Engine::Step,
         "yue2" => choose::Engine::Yue2,
+        _ if ready.step => choose::Engine::Step,
         _ if ready.yue2 => choose::Engine::Yue2,
         _ if ready.ace => choose::Engine::Ace,
-        _ if ready.step => choose::Engine::Step,
         _ => choose::Engine::Yue2,
     };
     match engine {
