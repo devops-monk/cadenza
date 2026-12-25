@@ -81,10 +81,9 @@
 
             <div class="field">
               <div class="label-row"><label>Music model</label><span class="spacer"></span>
-                <span class="muted small">With <button class="link" data-url="https://acemusic.ai">ACE Music</button>, ACE-Step and YuE2</span></div>
+                <span class="muted small">With ACE-Step and YuE2</span></div>
               <div class="seg wide engine-seg" id="engineSeg" role="group" aria-label="Music model">
                 <button data-engine="auto" class="active">Auto</button>
-                <button data-engine="ace">ACE Music</button>
                 <button data-engine="step">ACE-Step</button>
                 <button data-engine="yue2">YuE2</button>
               </div>
@@ -278,11 +277,6 @@
           </div>
           <section class="machine card" id="machine" hidden></section>
           <section class="model-group">
-            <h3>ACE Music <span class="badge">V1 Flash · community license</span></h3>
-            <p class="muted small">Songs of up to 10 minutes. Pick any size; the sizes share most of their files, so adding a second one is a small download. The first one also sets up its own Python tools, which can take 20 minutes. Free for personal use, and for businesses earning under $500,000 a year, under the <button class="link" data-url="https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE">ACE Music license</button>. More at <button class="link" data-url="https://acemusic.ai">ACE Music</button>.</p>
-            <div id="modelsAce"></div>
-          </section>
-          <section class="model-group">
             <h3>ACE-Step 1.5 <span class="badge">MIT · commercial use allowed</span></h3>
             <p class="muted small">Optional. Songs of up to 10 minutes in more than 50 languages. The sizes share files, so adding a second one is a smaller download. The first one also brings its own small program.</p>
             <p class="hint" id="stepSoon" hidden>Its program is not available for this computer yet, so it cannot be downloaded.</p>
@@ -361,9 +355,8 @@
             <h3>Music engines</h3>
             <div class="grid2">
               <div class="field"><label>Music model for new songs</label>
-                <select id="engineDefault"><option value="auto">Auto — ACE-Step first, else best for the language</option><option value="ace">ACE Music</option><option value="step">ACE-Step</option><option value="yue2">YuE2</option></select>
+                <select id="engineDefault"><option value="auto">Auto — ACE-Step first, else YuE2</option><option value="step">ACE-Step</option><option value="yue2">YuE2</option></select>
               </div>
-              <div class="field"><label>ACE Music size</label><select id="aceModel"></select></div>
               <div class="field"><label>ACE-Step size</label><select id="stepModel"></select></div>
               <div class="field"><label>YuE2 size</label><select id="backbone"></select></div>
               <div class="field"><label>YuE2 context (memory)</label>
@@ -423,7 +416,7 @@
               </div>
               <div class="storage-row">
                 <span class="swatch seg-runtime"></span>
-                <div><strong>Runtimes</strong><div class="muted small">llama.cpp and the ACE tools</div></div>
+                <div><strong>Runtimes</strong><div class="muted small">llama.cpp and the ACE-Step program</div></div>
                 <span class="storage-size" id="storageRuntime">—</span>
                 <span></span>
               </div>

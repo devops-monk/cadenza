@@ -37,8 +37,6 @@ pub enum Kind {
     Llm,
     /// llama.cpp binaries, a tar.gz unpacked into `runtime/llama`.
     LlmRuntime,
-    /// ACE Music at one precision: many files, fetched by its own program.
-    Ace,
     /// ACE-Step 1.5 in one size: several files and a program of its own.
     Step,
 }
@@ -310,33 +308,11 @@ fn built_in() -> Vec<Item> {
         custom: false,
         local: false,
         },
-        ace("ace-4bit", "ACE Music V1 Flash · 4-bit (Light)", "The smallest and fastest. ACE's own choice for most Macs and 4–8 GB cards."),
-        ace("ace-fp8", "ACE Music V1 Flash · FP8", "8-bit precision in the memory of the light one, for RTX 40 cards."),
-        ace("ace-mxfp8", "ACE Music V1 Flash · MXFP8", "8-bit precision in the memory of the light one, for RTX 50 cards."),
-        ace("ace-8bit", "ACE Music V1 Flash · 8-bit (Balanced)", "Closer to the original model, a little slower."),
-        ace("ace-16bit", "ACE Music V1 Flash · 16-bit (Full precision)", "The original weights, untouched. For strong graphics cards and Macs with memory to spare."),
         step("step-light", "ACE-Step 1.5 · Light", "The small planner. For computers with little memory."),
         step("step-standard", "ACE-Step 1.5 · Standard", "The largest planner with the quick renderer, the set its authors suggest."),
         step("step-xl", "ACE-Step 1.5 · XL", "A renderer twice the size, for richer sound."),
         step("step-xl-full", "ACE-Step 1.5 · XL full precision", "The XL set at its original precision. For a dedicated machine."),
     ]
-}
-
-fn ace(id: &'static str, label: &'static str, note: &'static str) -> Item {
-    Item {
-        id,
-        kind: Kind::Ace,
-        label,
-        filename: "ace",
-        url: String::new(),
-        bytes: crate::ace::bytes(id, crate::system::ace_runtime()),
-        sha256: None,
-        ram_gb: 0,
-        note,
-        license: "ACE Music v1 Flash Community License",
-        custom: false,
-        local: false,
-    }
 }
 
 fn step(id: &'static str, label: &'static str, note: &'static str) -> Item {
@@ -382,31 +358,6 @@ pub fn step_program() -> Option<Item> {
         custom: false,
         local: false,
     })
-}
-
-/// ACE's own program, which comes along with the first ACE model.
-pub fn ace_program() -> Item {
-    let (asset, bytes, sha256) = if cfg!(windows) {
-        ("acemusic-windows-amd64.zip", 7_123_053, "3f176fdde556ad2470da41e54b0b002b9252c4a70e61008346eabb2f524df1d6")
-    } else if cfg!(target_os = "macos") {
-        ("acemusic-darwin-arm64.tar.gz", 7_261_223, "2b461356a020605330c73bfd638f3847e647c295318c28059fae22c60e7ded8a")
-    } else {
-        ("acemusic-linux-x86_64.tar.gz", 7_602_672, "6f0e1b400a570aa691bc1f076a1733449fe51cbf1d7bc37f9142424b17e1ce90")
-    };
-    Item {
-        id: "ace-program",
-        kind: Kind::LlmRuntime,
-        label: "ACE Music program",
-        filename: asset,
-        url: format!("https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/download/v{}/{asset}", crate::ace::VERSION),
-        bytes,
-        sha256: Some(sha256),
-        ram_gb: 0,
-        note: "",
-        license: "Apache-2.0",
-        custom: false,
-        local: false,
-    }
 }
 
 /// The llama.cpp build for this platform: Metal on macOS, Vulkan elsewhere,

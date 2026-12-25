@@ -34,8 +34,18 @@ pub struct EngineStatus {
     /// "Continue from a section" remakes: the tokenizer pair is installed.
     pub remix: bool,
     pub message: Option<String>,
-    pub ace: crate::ace::Status,
-    pub step: crate::ace::Status,
+    pub step: OptionalStatus,
+}
+
+/// How ACE-Step, the engine people may add, is doing.
+#[derive(Debug, Clone, Serialize)]
+pub struct OptionalStatus {
+    /// Its program exists for this kind of computer.
+    pub supported: bool,
+    /// running, starting, stopped, no_models
+    pub state: &'static str,
+    pub model: String,
+    pub message: Option<String>,
 }
 
 pub struct Engine {
@@ -44,13 +54,11 @@ pub struct Engine {
     starting: bool,
     pub last_error: Option<String>,
     pub log: Arc<Mutex<VecDeque<String>>>,
-    /// Asks the process to end by itself before it is terminated.
-    goodbye: Option<fn()>,
 }
 
 impl Default for Engine {
     fn default() -> Self {
-        Self { child: None, fingerprint: String::new(), starting: false, last_error: None, log: Arc::new(Mutex::new(VecDeque::new())), goodbye: None }
+        Self { child: None, fingerprint: String::new(), starting: false, last_error: None, log: Arc::new(Mutex::new(VecDeque::new())) }
     }
 }
 
@@ -134,12 +142,6 @@ pub fn locate_executable(settings: &Settings, resource_dir: Option<PathBuf>) -> 
 }
 
 impl Engine {
-    pub fn with_goodbye(goodbye: fn()) -> Self {
-        let mut engine = Self::default();
-        engine.goodbye = Some(goodbye);
-        engine
-    }
-
     pub fn starting(&self) -> bool {
         self.starting
     }
@@ -155,7 +157,7 @@ impl Engine {
         }
     }
 
-    pub fn status(&mut self, settings: &Settings, models_dir: &Path, executable: Option<PathBuf>, ace: crate::ace::Status, step: crate::ace::Status) -> EngineStatus {
+    pub fn status(&mut self, settings: &Settings, models_dir: &Path, executable: Option<PathBuf>, step: OptionalStatus) -> EngineStatus {
         let files = model_files(settings, models_dir);
         let running = self.running();
         let state = if running && self.starting {
@@ -181,7 +183,6 @@ impl Engine {
             covers,
             remix,
             message: self.last_error.clone(),
-            ace,
             step,
         }
     }
@@ -271,13 +272,6 @@ impl Engine {
 
     pub fn stop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            if let Some(goodbye) = self.goodbye {
-                goodbye();
-                let deadline = Instant::now() + Duration::from_secs(8);
-                while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-            }
             terminate(&mut child);
         }
         self.starting = false;

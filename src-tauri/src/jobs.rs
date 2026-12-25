@@ -96,7 +96,7 @@ pub struct SongRequest {
     /// Variations: the track whose composition is re-rendered.
     #[serde(default)]
     pub parent_id: Option<String>,
-    /// "auto", "ace", "step", "yue2", or "" for the one in Settings.
+    /// "auto", "step", "yue2", or "" for the one in Settings.
     #[serde(default)]
     pub engine: String,
     /// For commercial use; without it, what Settings says.
@@ -383,7 +383,6 @@ pub fn ready(app: &AppHandle) -> Ready {
     let models = state.models_dir();
     Ready {
         yue2: crate::engine::locate_executable(&settings, state.resource_dir.clone()).is_some() && crate::engine::model_files(&settings, &models).is_ok(),
-        ace: crate::ace::supported() && crate::ace::installed(&settings.ace_model, &models, &state.runtime_dir(), crate::system::ace_runtime()),
         step: crate::step::installed(&settings.step_model, &models, &state.runtime_dir()),
     }
 }
@@ -391,34 +390,20 @@ pub fn ready(app: &AppHandle) -> Ready {
 /// The engine for a request, or why the asked one cannot make it.
 pub fn choose(app: &AppHandle, request: &SongRequest) -> std::result::Result<Choice, String> {
     let state = app.state::<AppState>();
-    let parent = parent_of(app, request).map(|track| Engine::of_track(&track.engine));
+    let parent = match parent_of(app, request) {
+        Some(track) => Some(Engine::of_track(&track.engine).ok_or("This song was made with a model Cadenza no longer includes, so it cannot get variations. You can still play and export it.")?),
+        None => None,
+    };
     let settings = state.settings();
     choose::choose(request, &settings.engine, ready(app), parent, request.commercial.unwrap_or(settings.commercial))
 }
 
-/// Loads ACE Music, after making room: the engines never share memory.
-pub async fn ensure_ace(app: &AppHandle) -> Result<()> {
-    let state = app.state::<AppState>();
-    let settings = state.settings();
-    state.engine.lock().unwrap().stop();
-    state.step.lock().unwrap().stop();
-    let command = crate::ace::serve(&settings.ace_model, crate::system::ace_runtime(), &state.models_dir(), &state.runtime_dir(), &state.cache_dir)?;
-    let wait = state.ace.lock().unwrap().launch(app, command, settings.ace_fingerprint())?;
-    let _ = app.emit("engine", ());
-    if wait {
-        let result = state.ace_client.wait_ready(Duration::from_secs(900), || app.state::<AppState>().ace.lock().unwrap().running()).await;
-        settle(app, &state.ace, &result);
-        result?;
-    }
-    Ok(())
-}
-
-/// Starts ACE-Step, which loads its models with the first song.
+/// Starts ACE-Step, after making room: the engines never share memory. It loads its
+/// models with the first song.
 pub async fn ensure_step(app: &AppHandle) -> Result<()> {
     let state = app.state::<AppState>();
     let settings = state.settings();
     state.engine.lock().unwrap().stop();
-    state.ace.lock().unwrap().stop();
     let command = crate::step::serve(&state.models_dir(), &state.runtime_dir())?;
     let wait = state.step.lock().unwrap().launch(app, command, settings.step_fingerprint())?;
     let _ = app.emit("engine", ());
@@ -448,7 +433,6 @@ fn settle(app: &AppHandle, engine: &std::sync::Mutex<crate::engine::Engine>, res
 
 pub async fn ensure_engine(app: &AppHandle) -> Result<()> {
     let state = app.state::<AppState>();
-    state.ace.lock().unwrap().stop();
     state.step.lock().unwrap().stop();
     let settings = state.settings();
     let executable = crate::engine::locate_executable(&settings, state.resource_dir.clone())
@@ -476,20 +460,6 @@ async fn run(app: &AppHandle, id: &str, request: SongRequest, cancel: &AtomicBoo
     // A variation re-renders a stored composition with fresh noise.
     if request.parent_id.is_some() {
         let parent = parent_of(app, &request).context("the original track is gone")?;
-        if parent.engine == "ace" {
-            let written = Written { title: parent.title.clone(), style: parent.style.clone(), lyrics: parent.lyrics.clone() };
-            let mut body = parent.replay.clone();
-            if !body.is_object() {
-                bail!("this track has no stored composition to re-render");
-            }
-            // The same score sung and played again; without one, a new take.
-            if !parent.abc.is_empty() {
-                body["score"] = json!(parent.abc);
-            }
-            body["seed"] = json!(request.seed.unwrap_or_else(random_seed));
-            let request = SongRequest { instrumental: parent.instrumental, ..request.clone() };
-            return sing_ace(app, id, &settings, body, &written, &request, "variation", Some(parent.id.clone()), cancel).await;
-        }
         if parent.engine == "step" {
             let mut body = parent.replay.clone();
             if !body.is_object() {
@@ -568,19 +538,6 @@ async fn run(app: &AppHandle, id: &str, request: SongRequest, cancel: &AtomicBoo
     update(app, id, |job| job.engine = choice.engine.name().into());
     // The chosen length is a wish: every line of the lyrics gets its time.
     let needed = if request.instrumental { 0.0 } else { songwriter::singing_time(&written.lyrics) };
-    if choice.engine == Engine::Ace {
-        let mut body = json!({
-            "caption": written.style,
-            "lyrics": if request.instrumental { "" } else { written.lyrics.as_str() },
-            "duration": request.duration.max(needed).clamp(10.0, crate::ace::MAX_SECONDS),
-            "abc": request.cot != "off",
-            "seed": request.seed.unwrap_or_else(random_seed),
-        });
-        if let Some(temperature) = request.temperature {
-            body["sampling"] = json!({ "music": { "temperature": temperature.clamp(0.1, 2.0) } });
-        }
-        return sing_ace(app, id, &settings, body, &written, &request, "song", None, cancel).await;
-    }
     if choice.engine == Engine::Step {
         let mut body = json!({
             "caption": written.style,
@@ -730,62 +687,6 @@ async fn sing_step(app: &AppHandle, id: &str, settings: &Settings, mut body: Val
             engine: "step".into(),
             backbone: settings.step_model.clone(),
             replay: song.plan,
-        })?;
-        drop(library);
-        let _ = app.emit("library", ());
-        ids.push(track_id);
-    }
-    Ok(ids)
-}
-
-/// Makes the song with ACE Music, once per variation with the next seed.
-#[allow(clippy::too_many_arguments)]
-async fn sing_ace(app: &AppHandle, id: &str, settings: &Settings, mut body: Value, written: &Written, request: &SongRequest, kind: &str, parent_id: Option<String>, cancel: &AtomicBool) -> Result<Vec<String>> {
-    let state = app.state::<AppState>();
-    update(app, id, |job| job.engine = Engine::Ace.name().into());
-    stage(app, id, "Starting ACE Music", "Loading its models, a minute or two");
-    cancellable(cancel, ensure_ace(app)).await?;
-    let wav = settings.output_format.starts_with("wav");
-    let count = request.variations.clamp(1, 4);
-    let first_seed = body["seed"].as_i64().unwrap_or_else(random_seed);
-    let mut ids = Vec::new();
-    for index in 0..count {
-        let which = if count > 1 { format!("Song {} of {count}: ", index + 1) } else { String::new() };
-        let seed = first_seed + index as i64;
-        body["seed"] = json!(seed);
-        stage(app, id, "Planning the song", which.trim_end_matches(": "));
-        let song = state.ace_client.sing(&body, wav, || cancel.load(Ordering::SeqCst), |follow| {
-            if !cancel.load(Ordering::SeqCst) && !follow.stage.is_empty() {
-                stage(app, id, follow.stage, &format!("{which}{}", follow.detail));
-            }
-        });
-        let Some(song) = song.await? else { bail!("cancelled") };
-        let track_id = uuid::Uuid::new_v4().to_string();
-        let title = if count > 1 { format!("{} ({})", written.title, index + 1) } else { written.title.clone() };
-        let file = format!("{}-{}.{}", &track_id[..8], library::safe_name(&title), library::extension(song.format));
-        let mut library = state.library.lock().unwrap();
-        std::fs::write(library.dir.join(&file), &song.audio)?;
-        library.add(Track {
-            id: track_id.clone(),
-            title,
-            kind: kind.into(),
-            description: request.description.clone(),
-            style: written.style.clone(),
-            lyrics: written.lyrics.clone(),
-            abc: song.abc,
-            instrumental: request.instrumental,
-            created_at: chrono::Local::now().to_rfc3339(),
-            file,
-            format: song.format.into(),
-            duration: song.seconds,
-            favorite: false,
-            cover: false,
-            lm_seed: None,
-            seed: Some(seed),
-            parent_id: parent_id.clone(),
-            engine: "ace".into(),
-            backbone: settings.ace_model.clone(),
-            replay: body.clone(),
         })?;
         drop(library);
         let _ = app.emit("library", ());

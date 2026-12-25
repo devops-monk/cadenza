@@ -35,7 +35,6 @@ pub struct Hello {
     pub version: String,
     pub name: String,
     pub hardware: String,
-    pub ace: Option<String>,
     /// Missing from computers with an older Cadenza.
     #[serde(default)]
     pub step: Option<String>,
@@ -370,15 +369,15 @@ mod tests {
     }
 
     fn job(id: &str, state: &str) -> Job {
-        serde_json::from_value(json!({ "id": id, "kind": "song", "title": "T", "description": "", "state": state, "stage": "Singing", "detail": "", "started_at": 0, "error": null, "track_ids": ["t1"], "engine": "ACE Music" })).unwrap()
+        serde_json::from_value(json!({ "id": id, "kind": "song", "title": "T", "description": "", "state": state, "stage": "Singing", "detail": "", "started_at": 0, "error": null, "track_ids": ["t1"], "engine": "ACE-Step" })).unwrap()
     }
 
     impl Studio for Fake {
         fn hello(&self) -> Hello {
-            Hello { service: "cadenza".into(), version: "0".into(), name: "Studio PC".into(), hardware: "RTX 4090".into(), ace: Some("16-bit".into()), step: None, yue2: None }
+            Hello { service: "cadenza".into(), version: "0".into(), name: "Studio PC".into(), hardware: "RTX 4090".into(), step: Some("Standard".into()), yue2: None }
         }
         fn choose(&self, _: &SongRequest) -> Result<Choice, String> {
-            Ok(Choice { engine: Engine::Ace, reason: "for this language".into(), warning: String::new() })
+            Ok(Choice { engine: Engine::Step, reason: "your choice".into(), warning: String::new() })
         }
         fn create(&self, request: SongRequest) -> Answer<Job> {
             self.asked.lock().unwrap().push(request);
@@ -397,7 +396,7 @@ mod tests {
             self.gone.lock().unwrap().push(format!("cancelled {id}"));
         }
         fn track(&self, id: &str) -> Option<(Track, std::path::PathBuf)> {
-            let track = json!({ "id": id, "title": "T", "kind": "song", "description": "", "style": "s", "lyrics": "l", "instrumental": false, "created_at": "", "file": "x.mp3", "format": "mp3", "engine": "ace", "replay": { "caption": "s" } });
+            let track = json!({ "id": id, "title": "T", "kind": "song", "description": "", "style": "s", "lyrics": "l", "instrumental": false, "created_at": "", "file": "x.mp3", "format": "mp3", "engine": "step", "replay": { "caption": "s" } });
             Some((serde_json::from_value(track).unwrap(), self.file.clone()))
         }
         fn finished(&self, job: &Job) {
@@ -437,7 +436,7 @@ mod tests {
         assert!(guest.track("private", 0).await.is_err());
         assert!(fake.asked.lock().unwrap().is_empty());
 
-        assert_eq!(guest.choose(&request(json!({}))).await.unwrap().engine, Engine::Ace);
+        assert_eq!(guest.choose(&request(json!({}))).await.unwrap().engine, Engine::Step);
         // "remote" would send it onwards; the shared computer keeps it.
         let made = guest.create(&request(json!({ "place": "remote" }))).await.unwrap();
         {
@@ -448,7 +447,7 @@ mod tests {
         let done = guest.wait(&made.id, || false, |job| states.push(job.state.clone())).await.unwrap().unwrap();
         assert_eq!(states, ["running", "done"]);
         let (track, audio) = guest.track(&done.id, 0).await.unwrap();
-        assert_eq!((track.engine.as_str(), track.replay["caption"].as_str(), audio.as_slice()), ("ace", Some("s"), &b"ID3 song"[..]));
+        assert_eq!((track.engine.as_str(), track.replay["caption"].as_str(), audio.as_slice()), ("step", Some("s"), &b"ID3 song"[..]));
         assert!(guest.track(&done.id, 5).await.is_err());
         assert!(guest.wait(&made.id, || true, |_| {}).await.unwrap().is_none());
         guest.finished(&done.id).await;

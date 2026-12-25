@@ -22,10 +22,8 @@ pub struct Settings {
     pub models_dir: String,
     /// Songs may be used to earn money, so only engines whose licence allows it.
     pub commercial: bool,
-    /// The engine songs use unless one is picked: "auto", "ace", "step" or "yue2".
+    /// The engine songs use unless one is picked: "auto", "step" or "yue2".
     pub engine: String,
-    /// Catalog id of the ACE Music precision the engine loads.
-    pub ace_model: String,
     /// Catalog id of the ACE-Step size the engine uses.
     pub step_model: String,
     /// Catalog id of the YuE2 backbone the engine loads.
@@ -67,7 +65,6 @@ impl Default for Settings {
             models_dir: String::new(),
             commercial: false,
             engine: "auto".into(),
-            ace_model: crate::ace::best(crate::system::ace_runtime()).unwrap_or("ace-4bit").into(),
             step_model: crate::step::best(ram, crate::system::gpu().vram_gb).into(),
             backbone: crate::catalog::recommended_backbone(ram, crate::system::gpu().vram_gb).into(),
             llm_provider: LlmProvider::Builtin,
@@ -96,7 +93,13 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let mut settings: Self = serde_json::from_str(&text).unwrap_or_default();
+        // An engine Cadenza no longer has leaves the choice to Auto.
+        if !["auto", "step", "yue2"].contains(&settings.engine.as_str()) {
+            settings.engine = "auto".into();
+        }
+        settings
     }
 
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
@@ -129,13 +132,24 @@ impl Settings {
         format!("{}|{}|{:?}|{}|{}|{}", self.backbone, self.keep_loaded, self.max_seq, self.use_companion, self.engine_path, self.models_dir)
     }
 
-    /// The same for the ACE Music process.
-    pub fn ace_fingerprint(&self) -> String {
-        format!("{}|{}", self.ace_model, self.models_dir)
-    }
-
     /// ACE-Step loads the size each song names, so only the folder counts.
     pub fn step_fingerprint(&self) -> String {
         self.models_dir.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_removed_engine_becomes_auto_and_the_rest_is_kept() {
+        let path = std::env::temp_dir().join(format!("cadenza-settings-{}.json", std::process::id()));
+        for (saved, loaded) in [("ace", "auto"), ("step", "step"), ("yue2", "yue2")] {
+            std::fs::write(&path, format!(r#"{{ "engine": "{saved}", "ace_model": "ace-4bit", "mp3_bitrate": 192 }}"#)).unwrap();
+            let settings = Settings::load(&path);
+            assert_eq!((settings.engine.as_str(), settings.mp3_bitrate), (loaded, 192));
+        }
+        std::fs::remove_file(path).ok();
     }
 }

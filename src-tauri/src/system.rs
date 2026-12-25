@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use serde::Serialize;
 
-use crate::{ace, catalog};
+use crate::catalog;
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Gpu {
@@ -25,11 +25,10 @@ pub struct SystemInfo {
     pub gpu: Gpu,
     pub recommended_backbone: &'static str,
     pub recommended_llm: &'static str,
-    pub recommended_ace: Option<&'static str>,
     pub recommended_step: &'static str,
     pub largest_backbone: Option<&'static str>,
     pub largest_llm: Option<&'static str>,
-    pub largest_ace: Option<&'static str>,
+    pub largest_step: &'static str,
 }
 
 pub fn ram_gb() -> f64 {
@@ -96,16 +95,9 @@ pub fn recommended_llm() -> &'static str {
     catalog::recommended_llm(ram, gpu().vram_gb)
 }
 
-/// How ACE Music would run on this machine.
-pub fn ace_runtime() -> ace::Runtime {
-    static RUNTIME: OnceLock<ace::Runtime> = OnceLock::new();
-    *RUNTIME.get_or_init(|| ace::runtime_of(gpu(), ram_gb()))
-}
-
 pub fn info() -> SystemInfo {
     let ram = ram_gb();
     let (cpu, cores) = cpu_name();
-    let runtime = ace_runtime();
     let vram = gpu().vram_gb;
     SystemInfo {
         ram_gb: (ram * 10.0).round() / 10.0,
@@ -116,11 +108,10 @@ pub fn info() -> SystemInfo {
         gpu: gpu().clone(),
         recommended_backbone: catalog::recommended_backbone(ram, vram),
         recommended_llm: recommended_llm(),
-        recommended_ace: ace::best(runtime).filter(|_| ace::supported()),
         recommended_step: crate::step::best(ram, vram),
         largest_backbone: catalog::largest(catalog::Kind::Backbone, ram, vram),
         largest_llm: catalog::largest(catalog::Kind::Llm, ram, 0.0),
-        largest_ace: ace::largest(runtime).filter(|_| ace::supported()),
+        largest_step: crate::step::best(ram.max(vram * 2.0), 0.0),
     }
 }
 

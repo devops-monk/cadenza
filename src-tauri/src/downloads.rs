@@ -33,7 +33,8 @@ pub struct Progress {
 pub struct Downloads {
     active: Mutex<HashMap<String, Arc<AtomicBool>>>,
     last: Mutex<HashMap<String, Progress>>,
-    ace: tokio::sync::Mutex<()>,
+    /// ACE-Step sizes share files, so they install one after the other.
+    step: tokio::sync::Mutex<()>,
 }
 
 /// Where downloads go.
@@ -41,7 +42,6 @@ pub struct Downloads {
 pub struct Dirs {
     pub models: PathBuf,
     pub runtime: PathBuf,
-    pub cache: PathBuf,
 }
 
 impl Downloads {
@@ -72,16 +72,8 @@ impl Downloads {
         let this = self.clone();
         tauri::async_runtime::spawn(async move {
             let id = item.id.to_string();
-            let result = if item.kind == Kind::Ace {
-                // Two ACE sizes share files, so they install one after the other.
-                let _turn = this.ace.lock().await;
-                if cancel.load(Ordering::SeqCst) {
-                    Err(anyhow::anyhow!("cancelled"))
-                } else {
-                    crate::ace::install(|progress| this.emit(&app, progress), item.id, crate::system::ace_runtime(), &dirs.models, &dirs.runtime, &dirs.cache, &cancel).await
-                }
-            } else if item.kind == Kind::Step {
-                let _turn = this.ace.lock().await;
+            let result = if item.kind == Kind::Step {
+                let _turn = this.step.lock().await;
                 if cancel.load(Ordering::SeqCst) {
                     Err(anyhow::anyhow!("cancelled"))
                 } else {
@@ -117,7 +109,6 @@ pub fn destination(item: &Item, models_dir: &Path, runtime_dir: &Path) -> PathBu
 pub fn installed(item: &Item, models_dir: &Path, runtime_dir: &Path) -> bool {
     match item.kind {
         Kind::LlmRuntime => crate::llm::find_llama_server(runtime_dir).is_some(),
-        Kind::Ace => crate::ace::installed(item.id, models_dir, runtime_dir, crate::system::ace_runtime()),
         Kind::Step => crate::step::installed(item.id, models_dir, runtime_dir),
         _ => {
             let path = destination(item, models_dir, runtime_dir);
@@ -275,9 +266,6 @@ pub fn delete(item: &Item, models_dir: &Path, runtime_dir: &Path) -> Result<()> 
         }
         return Ok(());
     }
-    if item.kind == Kind::Ace {
-        return crate::ace::delete(item.id, models_dir, crate::system::ace_runtime());
-    }
     if item.kind == Kind::Step {
         return crate::step::delete(item.id, models_dir);
     }
@@ -292,10 +280,6 @@ pub fn delete(item: &Item, models_dir: &Path, runtime_dir: &Path) -> Result<()> 
 
 /// Bytes already downloaded into a `.part`, so the UI can offer "resume".
 pub fn partial_bytes(item: &Item, models_dir: &Path, runtime_dir: &Path) -> u64 {
-    if item.kind == Kind::Ace {
-        let held = crate::ace::held(item.id, models_dir, crate::system::ace_runtime());
-        return held.min(item.bytes);
-    }
     if item.kind == Kind::Step {
         return crate::step::held(item.id, models_dir);
     }

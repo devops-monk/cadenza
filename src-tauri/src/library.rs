@@ -36,7 +36,7 @@ pub struct Track {
     pub seed: Option<i64>,
     #[serde(default)]
     pub parent_id: Option<String>,
-    /// "yue2" or "ace"; tracks from before the choice existed are YuE2's.
+    /// "yue2" or "step"; "ace" on songs of a removed engine. Tracks from before the choice existed are YuE2's.
     #[serde(default = "yue2")]
     pub engine: String,
     #[serde(default)]
