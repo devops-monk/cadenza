@@ -79,6 +79,9 @@ function artOf(track) {
   return url ? `<img src="${url}" alt="" />` : artSvg(track.id);
 }
 
+// Each drawing names its own colours: sharing a name with one on a hidden page
+// would leave this one blank.
+let artCount = 0;
 function artSvg(seed) {
   const h = hash(seed);
   const a = h % 360;
@@ -86,7 +89,7 @@ function artSvg(seed) {
   const cx = 20 + ((h >> 3) % 60);
   const cy = 20 + ((h >> 7) % 60);
   const amp = 6 + ((h >> 11) % 10);
-  const id = "g" + h.toString(36);
+  const id = `art${++artCount}`;
   let wave = "M0 70";
   for (let x = 0; x <= 100; x += 10) wave += ` Q${x + 5} ${70 + (x % 20 ? amp : -amp)} ${x + 10} 70`;
   return `<svg viewBox="0 0 100 100" preserveAspectRatio="xMidYMid slice"><defs>
