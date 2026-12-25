@@ -17,7 +17,7 @@
       lm_seed: 482910, seed: 1193, backbone: "yue-q6", instrumental: false },
     { id: "b72e-neon", title: "Neon Midnight Drive", kind: "song", duration: 214, created_at: iso(-0.5), favorite: false,
       description: "an upbeat 80s synth-pop anthem about driving through a neon city at midnight, female vocals",
-      style: "80s synth-pop, 118 BPM, gated drums, analog arpeggios, punchy bass, airy female lead.", lyrics: "[Verse]\nCity lights are calling...", abc: "", lm_seed: 1, seed: 2, backbone: "yue-q6", instrumental: false },
+      style: "80s synth-pop, 118 BPM, gated drums, analog arpeggios, punchy bass, airy female lead.", lyrics: "[Verse]\nCity lights are calling...", abc: "", lm_seed: 1, seed: 2, engine: "step", backbone: "step-standard", instrumental: false },
     { id: "c913-grandma", title: "Grandma's Kitchen", kind: "song", duration: 188, created_at: iso(25), favorite: true,
       description: "a warm acoustic folk ballad about my grandmother's kitchen on Sunday mornings", style: "acoustic folk", lyrics: "[Verse]\n...", abc: "", lm_seed: 3, seed: 4, backbone: "yue-q6", instrumental: false },
     { id: "d40a-monsoon", title: "Monsoon Reunion", kind: "cover", duration: 241, created_at: iso(60), favorite: false,
@@ -29,9 +29,9 @@
   ];
   const jobs = scene === "create" ? [{
     id: "job-1", kind: "song", title: "Sunday Pancake Song", description: "", state: "running",
-    stage: "Composing & singing", detail: "semantic stage: 1840/4375 frames · 41 tok/s", started_at: now - 83000, error: null, track_ids: [],
+    engine: "ACE-Step", stage: "Singing & playing", detail: "", started_at: now - 83000, error: null, track_ids: [],
   }] : scene === "remake" ? [{
-    id: "job-2", kind: "remix", title: "Monsoon Demo, Lo-fi", description: "", state: "running",
+    id: "job-2", kind: "remix", title: "Monsoon Demo, Lo-fi", description: "", state: "running", engine: "YuE2",
     stage: "Listening to the recording", detail: "Turning it into the codes YuE2 sings", started_at: now - 21000, error: null, track_ids: [],
   }] : [];
 
@@ -44,6 +44,10 @@
     free_bytes: gb(212),
     progress: [{ id: "gemma-12b-q4", state: "running", downloaded: gb(4.1), total: gb(6.5), bytes_per_sec: 38 * 1024 ** 2, error: null }],
     entries: [
+      entry("step-light", "step", "ACE-Step 1.5 · Light", 4_380_939_536, 8, "The small planner. For computers with little memory.", false),
+      entry("step-standard", "step", "ACE-Step 1.5 · Standard", 8_128_417_536, 16, "The largest planner with the quick renderer, the set its authors suggest.", true),
+      entry("step-xl", "step", "ACE-Step 1.5 · XL", 10_884_718_272, 24, "A renderer twice the size, for richer sound.", false, { problem: "Needs about 24 GB of memory; this computer has 16 GB" }),
+      entry("step-xl-full", "step", "ACE-Step 1.5 · XL full precision", 19_484_551_296, 32, "The XL set at its original precision. For a dedicated machine.", false, { problem: "Needs about 32 GB of memory; this computer has 16 GB" }),
       entry("yue-q5", "backbone", "YuE2 3B · Q5_K_M (Light)", gb(2.44), 8, "Smallest set that still sings in tune.", false),
       entry("yue-q6", "backbone", "YuE2 3B · Q6_K (Balanced)", gb(2.74), 16, "Close to Q8 quality at three quarters of its size.", true),
       entry("yue-q8", "backbone", "YuE2 3B · Q8_0 (Quality)", gb(3.55), 24, "The set the engine authors test with.", false),
@@ -63,11 +67,13 @@
   // The remake screenshot shows a set-up machine.
   if (scene === "remake") for (const e of catalog.entries) if (["tokenizer-q8", "mert-q8", "sheetsage-q8"].includes(e.id)) e.installed = true;
   const settings = {
-    models_dir: "", backbone: "yue-q6", llm_provider: "builtin", llm_model: "gemma-e4b-q4",
+    models_dir: "", commercial: false, engine: "auto", step_model: "step-standard", backbone: "yue-q6", llm_provider: "builtin", llm_model: "gemma-e4b-q4",
     ollama_url: "http://127.0.0.1:11434", ollama_model: "qwen3:32b", openai_url: "", openai_model: "", openai_key: "",
     unload_llm_before_music: true, keep_loaded: false, max_seq: null, use_companion: true, engine_path: "", output_format: "mp3", mp3_bitrate: 256,
+    share: false, share_key: "", remote_code: "", remote_name: "", use_remote: false,
   };
-  const system = { ram_gb: 16, cpu: "Apple M1 Pro", os: "macOS 14.5", arch: "aarch64", cores: 10, recommended_backbone: "yue-q6", recommended_llm: "gemma-e4b-q4" };
+  const system = { ram_gb: 16, cpu: "Apple M1 Pro", os: "macOS 14.5", arch: "aarch64", cores: 10, gpu: { vendor: "apple", name: "Apple M1 Pro", vram_gb: 0 },
+    recommended_step: "step-standard", recommended_backbone: "yue-q6", recommended_llm: "gemma-e4b-q4", largest_step: "step-standard", largest_backbone: "yue-q6", largest_llm: "gemma-e4b-q4" };
 
   // A few seconds of shaped noise so the player draws a real waveform.
   function wav() {
@@ -92,7 +98,10 @@
     get_settings: () => settings,
     system_info: () => system,
     catalog: () => catalog,
-    engine_status: () => ({ state: "running", executable: "/Applications/Cadenza.app/Contents/Resources/yue2-cpp/yue-server", backbone: "yue-q6", missing: [], covers: false, message: null }),
+    engine_status: () => ({ state: "stopped", executable: "/Applications/Cadenza.app/Contents/Resources/yue2-cpp/yue-server", backbone: "yue-q6", missing: [], covers: false, remix: false, message: null,
+      step: { supported: true, state: scene === "remake" ? "stopped" : "running", model: "step-standard", message: null } }),
+    engine_choice: ({ request } = {}) => request?.cover_audio ? { engine: "yue2", reason: "remakes use YuE2", warning: "" } : { engine: "step", reason: "the fastest model you have", warning: "" },
+    share_info: () => ({ on: false, code: "" }),
     list_jobs: () => jobs,
     list_tracks: () => tracks,
     track_audio: () => wav(),
@@ -110,7 +119,7 @@
     storage_info: () => ({
       data_dir: "~/Library/Application Support/app.cadenza.studio",
       models_dir: "~/Library/Application Support/app.cadenza.studio/models",
-      models_bytes: gb(8.16), models_count: 4, runtime_bytes: gb(0.04),
+      models_bytes: gb(8.16) + 8_128_417_536, models_count: 5, runtime_bytes: gb(0.04),
       library_dir: "~/Library/Application Support/app.cadenza.studio/library",
       library_bytes: gb(0.031), library_count: tracks.length, free_bytes: gb(212),
     }),
@@ -119,7 +128,7 @@
   const listeners = {};
   const emit = (name, payload) => (listeners[name] || []).forEach((fn) => fn({ payload }));
   window.__TAURI__ = {
-    core: { invoke: async (cmd) => (handlers[cmd] ? handlers[cmd]() : null) },
+    core: { invoke: async (cmd, args) => (handlers[cmd] ? handlers[cmd](args) : null) },
     event: { listen: async (name, fn) => { (listeners[name] ||= []).push(fn); return () => {}; } },
   };
 
